@@ -47,4 +47,17 @@ class BuildFailureAnalyzerTest {
         assertEquals("Dependency / Network Transient Error", diagnosis.category)
         assertTrue(diagnosis.canRetryJob)
     }
+
+    @Test
+    fun `detects obsolete sdkmanager tools package failure`() {
+        val log = """
+            Warning: Failed to find package 'tools'
+            Error: sdkmanager failed with exit code 1
+        """.trimIndent()
+
+        val diagnosis = BuildFailureAnalyzer.analyze(log)
+        assertEquals("Android SDK Package Error (Obsolete 'tools')", diagnosis.category)
+        assertEquals(".github/workflows/build-apk.yml", diagnosis.suspectedFile)
+        assertFalse(diagnosis.canRetryJob)
+    }
 }

@@ -47,7 +47,26 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: |
+            platform-tools
+            platforms;android-36
+            platforms;android-36.1
+            build-tools;36.0.0
+
+      - name: Verify ANDROID_HOME & SDK environment
+        run: |
+          SDK_ROOT="${'$'}{ANDROID_HOME:-${'$'}ANDROID_SDK_ROOT}"
+          if [ -z "${'$'}SDK_ROOT" ] || [ ! -d "${'$'}SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
+            exit 1
+          fi
+          echo "ANDROID_HOME=${'$'}SDK_ROOT"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --list_installed
 
       - name: Set up Gradle & caching
         uses: gradle/actions/setup-gradle@v4

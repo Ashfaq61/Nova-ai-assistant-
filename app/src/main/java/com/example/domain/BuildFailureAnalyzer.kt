@@ -96,6 +96,21 @@ object BuildFailureAnalyzer {
             )
         }
 
+        // 4b. Obsolete Android SDK 'tools' package failure
+        if (logs.contains("Failed to find package 'tools'", ignoreCase = true) ||
+            logs.contains("sdkmanager failed with exit code", ignoreCase = true)
+        ) {
+            return FailureDiagnosis(
+                category = "Android SDK Package Error (Obsolete 'tools')",
+                summary = "The workflow attempted to install the deprecated 'tools' SDK package via sdkmanager.",
+                suspectedFile = ".github/workflows/build-apk.yml",
+                lineHint = "android-actions/setup-android@v4 -> packages",
+                suggestedFix = "Use android-actions/setup-android@v4 with explicit packages ('platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0') and remove 'tools'.",
+                errorExcerpt = excerpt,
+                canRetryJob = false,
+            )
+        }
+
         // 5. JDK version mismatch
         if (logs.contains("Unsupported class file major version", ignoreCase = true) ||
             logs.contains("requires Java", ignoreCase = true)
