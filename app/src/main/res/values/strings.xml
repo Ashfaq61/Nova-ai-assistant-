@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Nova Earning AI</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_repo">Repo &amp; Push</string>
+    <string name="nav_logs">Logs &amp; Fix</string>
+    <string name="nav_signing">Releases</string>
+    <string name="cd_nova_hero">NOVA EARNING AI CI/CD pipeline visualization banner</string>
+    <string name="cd_refresh">Sync with GitHub</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_open_external">Open in browser</string>
+    <string name="cd_toggle_token">Toggle token visibility</string>
+</resources>

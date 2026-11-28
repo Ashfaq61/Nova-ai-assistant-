@@ -1,0 +1,6 @@
+{
+  "name": "Nova Earning AI",
+  "description": "GitHub integration, automated APK build pipeline, release signing, and live CI/CD build dashboard for NOVA EARNING AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
