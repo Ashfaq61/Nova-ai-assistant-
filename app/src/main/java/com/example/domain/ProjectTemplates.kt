@@ -51,13 +51,9 @@ jobs:
         with:
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
-          packages: |
-            platform-tools
-            platforms;android-36
-            platforms;android-36.1
-            build-tools;36.0.0
+          packages: ''
 
-      - name: Verify ANDROID_HOME & SDK environment
+      - name: Install Android SDK packages & verify environment
         run: |
           SDK_ROOT="${'$'}{ANDROID_HOME:-${'$'}ANDROID_SDK_ROOT}"
           if [ -z "${'$'}SDK_ROOT" ] || [ ! -d "${'$'}SDK_ROOT" ]; then
@@ -65,7 +61,15 @@ jobs:
             exit 1
           fi
           echo "ANDROID_HOME=${'$'}SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=${'$'}SDK_ROOT"
           yes | sdkmanager --licenses > /dev/null || true
+          SDK_PACKAGES=(
+            "platform-tools"
+            "platforms;android-36"
+            "platforms;android-36.1"
+            "build-tools;36.0.0"
+          )
+          sdkmanager "${'$'}{SDK_PACKAGES[@]}"
           sdkmanager --list_installed
 
       - name: Set up Gradle & caching
