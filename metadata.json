@@ -1,6 +1,6 @@
 {
   "name": "Nova Earning AI",
-  "description": "GitHub integration, automated APK build pipeline, release signing, and live CI/CD build dashboard for NOVA EARNING AI.",
+  "description": "Autonomous internet and YouTube free earning discovery engine with Gemini AI evaluation, Urdu summaries, Firestore sync, and GitHub CI/CD APK build dashboard.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -64,6 +64,7 @@ captures/
 Thumbs.db
 *.swp
 *~
+*-debug.log
 
 # Keep example env template
 !.env.example

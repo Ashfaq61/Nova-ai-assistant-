@@ -1,0 +1,40 @@
+name: Daily Autonomous Backend Research Sync
+
+on:
+  schedule:
+    # Runs daily at 01:00 UTC (06:00 PKT) even when the Android device is offline or suspended
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      target_region:
+        description: 'Target region for platform eligibility checks'
+        required: false
+        default: 'Pakistan'
+
+permissions:
+  contents: read
+
+jobs:
+  scheduled-research:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run off-device earning discovery & Telegram public check
+        env:
+          TARGET_REGION: ${{ inputs.target_region || 'Pakistan' }}
+          NOVA_BACKEND_WEBHOOK_URL: ${{ secrets.NOVA_BACKEND_WEBHOOK_URL }}
+        run: node scripts/server-research-scheduler.mjs
+
+      - name: Upload sanitized daily research report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-daily-research-report
+          path: nova-daily-research-report.json
+          retention-days: 14

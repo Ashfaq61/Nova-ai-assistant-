@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "UserResearchProfile": {
+      "title": "UserResearchProfile",
+      "description": "User preferences and daily autonomous research schedule settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "targetRegion": { "type": "string", "description": "Target region for eligibility checks (default Pakistan)." },
+        "autoScheduleEnabled": { "type": "boolean", "description": "Whether WorkManager daily cycle is active." },
+        "preferredPaymentMethods": { "type": "string", "description": "Comma-separated preferred payout rails." },
+        "customSearchFocus": { "type": "string", "description": "Optional user topic focus for discovery." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "targetRegion", "autoScheduleEnabled", "createdAt", "updatedAt"]
+    },
+    "EarningPlatform": {
+      "title": "EarningPlatform",
+      "description": "Discovered and analyzed online earning platform with risk and opportunity scoring.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "platformName": { "type": "string", "description": "Official platform name." },
+        "officialWebsite": { "type": "string", "description": "Official HTTPS website URL." },
+        "androidAppLink": { "type": "string", "description": "Play Store or official Android link if available." },
+        "category": {
+          "type": "string",
+          "enum": ["AI_EVALUATION", "DATA_LABELING", "FREELANCE", "MICROTASK", "SURVEY", "TRANSCRIPTION", "TRANSLATION", "CONTENT_CREATION", "AFFILIATE", "COMPETITION", "REWARD"]
+        },
+        "countryAvailability": { "type": "string", "description": "Geographic eligibility summary." },
+        "availableInPakistan": { "type": "boolean", "description": "Whether tasks/payouts work in Pakistan." },
+        "registrationRequirements": { "type": "string", "description": "Sign-up and verification requirements." },
+        "availableTasks": { "type": "string", "description": "Summary of active tasks." },
+        "freeStatus": { "type": "string", "enum": ["FREE", "PAID_OR_DEPOSIT", "UNVERIFIED"] },
+        "zeroJoiningFee": { "type": "boolean" },
+        "noDepositRequired": { "type": "boolean" },
+        "estimatedTaskTime": { "type": "string" },
+        "advertisedReward": { "type": "string" },
+        "actualPaymentEvidence": { "type": "string" },
+        "minimumWithdrawal": { "type": "string" },
+        "supportedPaymentMethods": { "type": "string" },
+        "accountRestrictions": { "type": "string" },
+        "automationPolicy": { "type": "string" },
+        "riskScore": { "type": "integer", "description": "0 (lowest risk) to 100 (scam/high risk)." },
+        "opportunityScore": { "type": "integer", "description": "0 to 100 weighted legitimacy and yield score." },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_REVIEW", "APPROVED", "REJECTED_SCAM", "NEEDS_USER_ACTION"] },
+        "rejectionReason": { "type": "string" },
+        "urduSummary": { "type": "string" },
+        "lastVerificationDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "platformName", "officialWebsite", "category", "freeStatus", "riskScore", "opportunityScore", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "YouTubeResearchItem": {
+      "title": "YouTubeResearchItem",
+      "description": "Analyzed YouTube earning tutorial or platform review with Urdu explanation and unverified claim flags.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "videoTitle": { "type": "string" },
+        "channelName": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "platformName": { "type": "string" },
+        "officialWebsite": { "type": "string" },
+        "registrationRequirements": { "type": "string" },
+        "tasksAndPaymentConditions": { "type": "string" },
+        "claimsNeedingVerification": { "type": "string" },
+        "urduExplanation": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["UNVERIFIED_CLAIM", "VERIFIED_FREE", "FLAGGED_MISLEADING"] },
+        "transcriptAnalyzed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "videoTitle", "videoUrl", "platformName", "verificationStatus", "urduExplanation", "createdAt", "updatedAt"]
+    },
+    "AutonomousTaskItem": {
+      "title": "AutonomousTaskItem",
+      "description": "Persistent background work task item with full lifecycle tracking and human-in-the-loop separation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "platformId": { "type": "string" },
+        "platformName": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "taskType": { "type": "string" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "taskInstructions": { "type": "string" },
+        "executionMode": { "type": "string", "enum": ["AI_AUTOMATED_PREP", "USER_HUMAN_REQUIRED"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "DISCOVERED",
+            "ANALYZING",
+            "READY",
+            "RUNNING",
+            "WAITING_FOR_APPROVAL",
+            "COMPLETED",
+            "FAILED",
+            "SUSPENDED",
+            "QUEUED",
+            "IN_PROGRESS",
+            "AWAITING_USER"
+          ]
+        },
+        "aiPrepOutput": { "type": "string" },
+        "verifiedRewardUsd": { "type": "number" },
+        "startTimeMs": { "type": "integer" },
+        "completionTimeMs": { "type": "integer" },
+        "retryCount": { "type": "integer" },
+        "errorDetails": { "type": "string" },
+        "verificationResult": { "type": "string" },
+        "failureReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "platformId", "platformName", "taskTitle", "executionMode", "status", "verifiedRewardUsd", "createdAt", "updatedAt"]
+    },
+    "ResearchCycleLog": {
+      "title": "ResearchCycleLog",
+      "description": "Daily autonomous research run record, Urdu summary, metrics, and self-improvement insights.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "cyclePhase": { "type": "string" },
+        "queriesUsed": { "type": "string" },
+        "newPlatformsCount": { "type": "integer" },
+        "freePlatformsCount": { "type": "integer" },
+        "rejectedScamsCount": { "type": "integer" },
+        "availableTasksCount": { "type": "integer" },
+        "completedTasksCount": { "type": "integer" },
+        "verifiedEarningsUsd": { "type": "number" },
+        "pendingApprovalsCount": { "type": "integer" },
+        "errorNotes": { "type": "string" },
+        "urduDailySummary": { "type": "string" },
+        "selfImprovementNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cyclePhase", "newPlatformsCount", "freePlatformsCount", "rejectedScamsCount", "createdAt", "updatedAt"]
+    },
+    "GameCatalogItem": {
+      "title": "GameCatalogItem",
+      "description": "Discovered game profile, rules, control capabilities, QA status, and compatibility score.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "gameName": { "type": "string" },
+        "packageOrUrl": { "type": "string" },
+        "sourceType": { "type": "string" },
+        "category": { "type": "string", "enum": ["CHESS", "PUZZLE", "RACING", "ARCADE", "QUIZ", "CARD", "CRASH_DEMO", "REWARD_SKILL"] },
+        "rulesSummary": { "type": "string" },
+        "supportedControls": { "type": "string" },
+        "androidCompatible": { "type": "boolean" },
+        "automationPermission": { "type": "string" },
+        "hasDemoMode": { "type": "boolean" },
+        "compatibilityScore": { "type": "integer" },
+        "qaStatus": { "type": "string", "enum": ["FULLY_SUPPORTED", "PARTIALLY_SUPPORTED", "ANALYSIS_ONLY", "DEMO_ONLY", "NOT_SUPPORTED"] },
+        "qaPassedChecks": { "type": "integer" },
+        "qaTotalChecks": { "type": "integer" },
+        "aiEngineName": { "type": "string" },
+        "moduleVersion": { "type": "string" },
+        "marketplaceInstalled": { "type": "boolean" },
+        "pakistanEligible": { "type": "boolean" },
+        "rewardConditions": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "gameName", "packageOrUrl", "category", "compatibilityScore", "qaStatus", "createdAt", "updatedAt"]
+    },
+    "GameMemoryProfile": {
+      "title": "GameMemoryProfile",
+      "description": "Persistent self-learning strategy memory and aggregated verified statistics per game.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "gameId": { "type": "string" },
+        "gameName": { "type": "string" },
+        "rulesNotes": { "type": "string" },
+        "controlMapping": { "type": "string" },
+        "activeStrategyName": { "type": "string" },
+        "successfulStrategies": { "type": "string" },
+        "failedStrategies": { "type": "string" },
+        "modelVersion": { "type": "string" },
+        "gamesPlayed": { "type": "integer" },
+        "gamesCompleted": { "type": "integer" },
+        "bestScore": { "type": "number" },
+        "averageScore": { "type": "number" },
+        "totalDurationMs": { "type": "integer" },
+        "mistakeCount": { "type": "integer" },
+        "learningStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "gameId", "gameName", "gamesPlayed", "bestScore", "createdAt", "updatedAt"]
+    },
+    "GameSessionRecord": {
+      "title": "GameSessionRecord",
+      "description": "Recorded autonomous or training gameplay session with real scores and verified actions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "gameId": { "type": "string" },
+        "gameName": { "type": "string" },
+        "category": { "type": "string" },
+        "mode": { "type": "string", "enum": ["AUTONOMOUS", "DEMO", "TRAINING_SIM", "ANALYSIS"] },
+        "strategyUsed": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["WIN", "LOSS", "DRAW", "COMPLETED", "PAUSED", "STOPPED", "FAILED"] },
+        "score": { "type": "number" },
+        "actionsTaken": { "type": "integer" },
+        "mistakesCount": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "verificationNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "gameId", "gameName", "mode", "outcome", "score", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserResearchProfile" },
+      "description": "Owner research profile and schedule preferences."
+    },
+    "/users/{userId}/platforms/{platformId}": {
+      "schema": { "$ref": "#/entities/EarningPlatform" },
+      "description": "Discovered and evaluated earning platforms scoped to the user."
+    },
+    "/users/{userId}/youtubeFindings/{videoId}": {
+      "schema": { "$ref": "#/entities/YouTubeResearchItem" },
+      "description": "Analyzed YouTube earning tutorials and extracted platform insights."
+    },
+    "/users/{userId}/workTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AutonomousTaskItem" },
+      "description": "Task queue separating AI-assisted prep from human-only tasks."
+    },
+    "/users/{userId}/researchRuns/{runId}": {
+      "schema": { "$ref": "#/entities/ResearchCycleLog" },
+      "description": "Daily research cycle history, Urdu summaries, and self-improvement notes."
+    },
+    "/users/{userId}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/GameCatalogItem" },
+      "description": "Discovered games, compatibility scores, and QA status per user."
+    },
+    "/users/{userId}/gameMemories/{gameId}": {
+      "schema": { "$ref": "#/entities/GameMemoryProfile" },
+      "description": "Self-learning persistent strategy memory and performance aggregates per game."
+    },
+    "/users/{userId}/gameSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/GameSessionRecord" },
+      "description": "Verified gameplay and simulation session history per user."
+    }
+  }
+}

@@ -1,0 +1,363 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUserResearchProfile(data, userId) {
+      return data.userId == userId &&
+             data.targetRegion is string && data.targetRegion.size() >= 2 && data.targetRegion.size() <= 64 &&
+             data.autoScheduleEnabled is bool &&
+             isValidOptionalString(data, 'displayName', 120) &&
+             isValidOptionalString(data, 'preferredPaymentMethods', 300) &&
+             isValidOptionalString(data, 'customSearchFocus', 300) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEarningPlatform(data, userId) {
+      return data.userId == userId &&
+             data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 140 &&
+             data.officialWebsite is string && data.officialWebsite.size() >= 4 && data.officialWebsite.size() <= 500 &&
+             data.category in ['AI_EVALUATION', 'DATA_LABELING', 'FREELANCE', 'MICROTASK', 'SURVEY', 'TRANSCRIPTION', 'TRANSLATION', 'CONTENT_CREATION', 'AFFILIATE', 'COMPETITION', 'REWARD'] &&
+             data.freeStatus in ['FREE', 'PAID_OR_DEPOSIT', 'UNVERIFIED'] &&
+             data.approvalStatus in ['PENDING_REVIEW', 'APPROVED', 'REJECTED_SCAM', 'NEEDS_USER_ACTION'] &&
+             data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100 &&
+             data.opportunityScore is int && data.opportunityScore >= 0 && data.opportunityScore <= 100 &&
+             (!('availableInPakistan' in data) || data.availableInPakistan is bool) &&
+             (!('zeroJoiningFee' in data) || data.zeroJoiningFee is bool) &&
+             (!('noDepositRequired' in data) || data.noDepositRequired is bool) &&
+             isValidOptionalString(data, 'androidAppLink', 500) &&
+             isValidOptionalString(data, 'countryAvailability', 300) &&
+             isValidOptionalString(data, 'registrationRequirements', 1000) &&
+             isValidOptionalString(data, 'availableTasks', 1000) &&
+             isValidOptionalString(data, 'estimatedTaskTime', 200) &&
+             isValidOptionalString(data, 'advertisedReward', 300) &&
+             isValidOptionalString(data, 'actualPaymentEvidence', 1000) &&
+             isValidOptionalString(data, 'minimumWithdrawal', 200) &&
+             isValidOptionalString(data, 'supportedPaymentMethods', 400) &&
+             isValidOptionalString(data, 'accountRestrictions', 500) &&
+             isValidOptionalString(data, 'automationPolicy', 500) &&
+             isValidOptionalString(data, 'rejectionReason', 600) &&
+             isValidOptionalString(data, 'urduSummary', 2000) &&
+             isValidOptionalString(data, 'lastVerificationDate', 64) &&
+             isValidOptionalString(data, 'researchSourceLinks', 1200) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidYouTubeResearchItem(data, userId) {
+      return data.userId == userId &&
+             data.videoTitle is string && data.videoTitle.size() >= 1 && data.videoTitle.size() <= 300 &&
+             data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 500 &&
+             data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 140 &&
+             data.verificationStatus in ['UNVERIFIED_CLAIM', 'VERIFIED_FREE', 'FLAGGED_MISLEADING'] &&
+             data.urduExplanation is string && data.urduExplanation.size() <= 2500 &&
+             (!('transcriptAnalyzed' in data) || data.transcriptAnalyzed is bool) &&
+             isValidOptionalString(data, 'channelName', 160) &&
+             isValidOptionalString(data, 'officialWebsite', 500) &&
+             isValidOptionalString(data, 'registrationRequirements', 1000) &&
+             isValidOptionalString(data, 'tasksAndPaymentConditions', 1200) &&
+             isValidOptionalString(data, 'claimsNeedingVerification', 1200) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAutonomousTaskItem(data, userId) {
+      return data.userId == userId &&
+             data.platformId is string && data.platformId.size() >= 1 && data.platformId.size() <= 128 &&
+             data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 140 &&
+             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 300 &&
+             data.executionMode in ['AI_AUTOMATED_PREP', 'USER_HUMAN_REQUIRED'] &&
+             data.status in ['DISCOVERED', 'ANALYZING', 'READY', 'RUNNING', 'WAITING_FOR_APPROVAL', 'COMPLETED', 'FAILED', 'SUSPENDED', 'QUEUED', 'IN_PROGRESS', 'AWAITING_USER'] &&
+             data.verifiedRewardUsd is number && data.verifiedRewardUsd >= 0 && data.verifiedRewardUsd <= 100000 &&
+             (!('priority' in data) || data.priority in ['HIGH', 'MEDIUM', 'LOW']) &&
+             (!('startTimeMs' in data) || (data.startTimeMs is int && data.startTimeMs >= 0)) &&
+             (!('completionTimeMs' in data) || (data.completionTimeMs is int && data.completionTimeMs >= 0)) &&
+             (!('retryCount' in data) || (data.retryCount is int && data.retryCount >= 0 && data.retryCount <= 50)) &&
+             isValidOptionalString(data, 'taskType', 80) &&
+             isValidOptionalString(data, 'taskInstructions', 2000) &&
+             isValidOptionalString(data, 'aiPrepOutput', 4000) &&
+             isValidOptionalString(data, 'errorDetails', 800) &&
+             isValidOptionalString(data, 'verificationResult', 800) &&
+             isValidOptionalString(data, 'failureReason', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidResearchCycleLog(data, userId) {
+      return data.userId == userId &&
+             data.cyclePhase is string && data.cyclePhase.size() >= 2 && data.cyclePhase.size() <= 80 &&
+             data.newPlatformsCount is int && data.newPlatformsCount >= 0 && data.newPlatformsCount <= 500 &&
+             data.freePlatformsCount is int && data.freePlatformsCount >= 0 && data.freePlatformsCount <= 500 &&
+             data.rejectedScamsCount is int && data.rejectedScamsCount >= 0 && data.rejectedScamsCount <= 500 &&
+             (!('availableTasksCount' in data) || (data.availableTasksCount is int && data.availableTasksCount >= 0)) &&
+             (!('completedTasksCount' in data) || (data.completedTasksCount is int && data.completedTasksCount >= 0)) &&
+             (!('pendingApprovalsCount' in data) || (data.pendingApprovalsCount is int && data.pendingApprovalsCount >= 0)) &&
+             (!('verifiedEarningsUsd' in data) || (data.verifiedEarningsUsd is number && data.verifiedEarningsUsd >= 0)) &&
+             isValidOptionalString(data, 'queriesUsed', 1500) &&
+             isValidOptionalString(data, 'errorNotes', 1500) &&
+             isValidOptionalString(data, 'urduDailySummary', 3000) &&
+             isValidOptionalString(data, 'selfImprovementNotes', 3000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGameCatalogItem(data, userId) {
+      return data.userId == userId &&
+             data.gameName is string && data.gameName.size() >= 1 && data.gameName.size() <= 140 &&
+             data.packageOrUrl is string && data.packageOrUrl.size() >= 2 && data.packageOrUrl.size() <= 500 &&
+             data.category in ['CHESS', 'PUZZLE', 'RACING', 'ARCADE', 'QUIZ', 'CARD', 'CRASH_DEMO', 'REWARD_SKILL'] &&
+             data.compatibilityScore is int && data.compatibilityScore >= 0 && data.compatibilityScore <= 100 &&
+             data.qaStatus in ['FULLY_SUPPORTED', 'PARTIALLY_SUPPORTED', 'ANALYSIS_ONLY', 'DEMO_ONLY', 'NOT_SUPPORTED'] &&
+             (!('androidCompatible' in data) || data.androidCompatible is bool) &&
+             (!('hasDemoMode' in data) || data.hasDemoMode is bool) &&
+             (!('marketplaceInstalled' in data) || data.marketplaceInstalled is bool) &&
+             (!('pakistanEligible' in data) || data.pakistanEligible is bool) &&
+             (!('qaPassedChecks' in data) || (data.qaPassedChecks is int && data.qaPassedChecks >= 0 && data.qaPassedChecks <= 20)) &&
+             (!('qaTotalChecks' in data) || (data.qaTotalChecks is int && data.qaTotalChecks >= 0 && data.qaTotalChecks <= 20)) &&
+             isValidOptionalString(data, 'sourceType', 80) &&
+             isValidOptionalString(data, 'rulesSummary', 1500) &&
+             isValidOptionalString(data, 'supportedControls', 500) &&
+             isValidOptionalString(data, 'automationPermission', 120) &&
+             isValidOptionalString(data, 'aiEngineName', 120) &&
+             isValidOptionalString(data, 'moduleVersion', 40) &&
+             isValidOptionalString(data, 'rewardConditions', 1000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGameMemoryProfile(data, userId) {
+      return data.userId == userId &&
+             data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 128 &&
+             data.gameName is string && data.gameName.size() >= 1 && data.gameName.size() <= 140 &&
+             data.gamesPlayed is int && data.gamesPlayed >= 0 &&
+             data.bestScore is number && data.bestScore >= 0 &&
+             (!('gamesCompleted' in data) || (data.gamesCompleted is int && data.gamesCompleted >= 0)) &&
+             (!('averageScore' in data) || (data.averageScore is number && data.averageScore >= 0)) &&
+             (!('totalDurationMs' in data) || (data.totalDurationMs is int && data.totalDurationMs >= 0)) &&
+             (!('mistakeCount' in data) || (data.mistakeCount is int && data.mistakeCount >= 0)) &&
+             isValidOptionalString(data, 'rulesNotes', 1500) &&
+             isValidOptionalString(data, 'controlMapping', 500) &&
+             isValidOptionalString(data, 'activeStrategyName', 160) &&
+             isValidOptionalString(data, 'successfulStrategies', 2000) &&
+             isValidOptionalString(data, 'failedStrategies', 2000) &&
+             isValidOptionalString(data, 'modelVersion', 64) &&
+             isValidOptionalString(data, 'learningStatus', 80) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGameSessionRecord(data, userId) {
+      return data.userId == userId &&
+             data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 128 &&
+             data.gameName is string && data.gameName.size() >= 1 && data.gameName.size() <= 140 &&
+             data.mode in ['AUTONOMOUS', 'DEMO', 'TRAINING_SIM', 'ANALYSIS'] &&
+             data.outcome in ['WIN', 'LOSS', 'DRAW', 'COMPLETED', 'PAUSED', 'STOPPED', 'FAILED'] &&
+             data.score is number && data.score >= 0 &&
+             (!('actionsTaken' in data) || (data.actionsTaken is int && data.actionsTaken >= 0)) &&
+             (!('mistakesCount' in data) || (data.mistakesCount is int && data.mistakesCount >= 0)) &&
+             (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0)) &&
+             isValidOptionalString(data, 'category', 80) &&
+             isValidOptionalString(data, 'strategyUsed', 160) &&
+             isValidOptionalString(data, 'verificationNote', 1200) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'targetRegion', 'autoScheduleEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'targetRegion', 'autoScheduleEnabled', 'preferredPaymentMethods', 'customSearchFocus', 'createdAt', 'updatedAt']) &&
+                       isValidUserResearchProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserResearchProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'targetRegion', 'autoScheduleEnabled', 'preferredPaymentMethods', 'customSearchFocus', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /platforms/{platformId} {
+        allow get: if isOwner(userId) && isValidId(platformId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(platformId) &&
+                         incoming().keys().hasAll(['userId', 'platformName', 'officialWebsite', 'category', 'freeStatus', 'riskScore', 'opportunityScore', 'approvalStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'platformName', 'officialWebsite', 'androidAppLink', 'category', 'countryAvailability', 'availableInPakistan', 'registrationRequirements', 'availableTasks', 'freeStatus', 'zeroJoiningFee', 'noDepositRequired', 'estimatedTaskTime', 'advertisedReward', 'actualPaymentEvidence', 'minimumWithdrawal', 'supportedPaymentMethods', 'accountRestrictions', 'automationPolicy', 'riskScore', 'opportunityScore', 'approvalStatus', 'rejectionReason', 'researchSourceLinks', 'lastVerificationDate', 'urduSummary', 'createdAt', 'updatedAt']) &&
+                         isValidEarningPlatform(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(platformId) &&
+                         isValidEarningPlatform(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'officialWebsite', 'androidAppLink', 'category', 'countryAvailability', 'availableInPakistan', 'registrationRequirements', 'availableTasks', 'freeStatus', 'zeroJoiningFee', 'noDepositRequired', 'estimatedTaskTime', 'advertisedReward', 'actualPaymentEvidence', 'minimumWithdrawal', 'supportedPaymentMethods', 'accountRestrictions', 'automationPolicy', 'riskScore', 'opportunityScore', 'approvalStatus', 'rejectionReason', 'researchSourceLinks', 'lastVerificationDate', 'urduSummary', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(platformId);
+      }
+
+      match /youtubeFindings/{videoId} {
+        allow get: if isOwner(userId) && isValidId(videoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         incoming().keys().hasAll(['userId', 'videoTitle', 'videoUrl', 'platformName', 'verificationStatus', 'urduExplanation', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'videoTitle', 'channelName', 'videoUrl', 'platformName', 'officialWebsite', 'registrationRequirements', 'tasksAndPaymentConditions', 'claimsNeedingVerification', 'urduExplanation', 'verificationStatus', 'transcriptAnalyzed', 'createdAt', 'updatedAt']) &&
+                         isValidYouTubeResearchItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         isValidYouTubeResearchItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['videoTitle', 'channelName', 'videoUrl', 'platformName', 'officialWebsite', 'registrationRequirements', 'tasksAndPaymentConditions', 'claimsNeedingVerification', 'urduExplanation', 'verificationStatus', 'transcriptAnalyzed', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(videoId);
+      }
+
+      match /workTasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         incoming().keys().hasAll(['userId', 'platformId', 'platformName', 'taskTitle', 'executionMode', 'status', 'verifiedRewardUsd', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'platformId', 'platformName', 'taskTitle', 'taskType', 'priority', 'taskInstructions', 'executionMode', 'status', 'aiPrepOutput', 'verifiedRewardUsd', 'startTimeMs', 'completionTimeMs', 'retryCount', 'errorDetails', 'verificationResult', 'failureReason', 'createdAt', 'updatedAt']) &&
+                         isValidAutonomousTaskItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         isValidAutonomousTaskItem(incoming(), userId) &&
+                         existing().status != 'COMPLETED' &&
+                         incoming().userId == existing().userId &&
+                         incoming().platformId == existing().platformId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'aiPrepOutput', 'verifiedRewardUsd', 'startTimeMs', 'completionTimeMs', 'retryCount', 'errorDetails', 'verificationResult', 'failureReason', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /researchRuns/{runId} {
+        allow get: if isOwner(userId) && isValidId(runId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(runId) &&
+                         incoming().keys().hasAll(['userId', 'cyclePhase', 'newPlatformsCount', 'freePlatformsCount', 'rejectedScamsCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'cyclePhase', 'queriesUsed', 'newPlatformsCount', 'freePlatformsCount', 'rejectedScamsCount', 'availableTasksCount', 'completedTasksCount', 'verifiedEarningsUsd', 'pendingApprovalsCount', 'errorNotes', 'urduDailySummary', 'selfImprovementNotes', 'createdAt', 'updatedAt']) &&
+                         isValidResearchCycleLog(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(runId) &&
+                         isValidResearchCycleLog(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['cyclePhase', 'queriesUsed', 'newPlatformsCount', 'freePlatformsCount', 'rejectedScamsCount', 'availableTasksCount', 'completedTasksCount', 'verifiedEarningsUsd', 'pendingApprovalsCount', 'errorNotes', 'urduDailySummary', 'selfImprovementNotes', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(runId);
+      }
+
+      match /games/{gameId} {
+        allow get: if isOwner(userId) && isValidId(gameId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         incoming().keys().hasAll(['userId', 'gameName', 'packageOrUrl', 'category', 'compatibilityScore', 'qaStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameName', 'packageOrUrl', 'sourceType', 'category', 'rulesSummary', 'supportedControls', 'androidCompatible', 'automationPermission', 'hasDemoMode', 'compatibilityScore', 'qaStatus', 'qaPassedChecks', 'qaTotalChecks', 'aiEngineName', 'moduleVersion', 'marketplaceInstalled', 'pakistanEligible', 'rewardConditions', 'createdAt', 'updatedAt']) &&
+                         isValidGameCatalogItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         isValidGameCatalogItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['gameName', 'packageOrUrl', 'sourceType', 'category', 'rulesSummary', 'supportedControls', 'androidCompatible', 'automationPermission', 'hasDemoMode', 'compatibilityScore', 'qaStatus', 'qaPassedChecks', 'qaTotalChecks', 'aiEngineName', 'moduleVersion', 'marketplaceInstalled', 'pakistanEligible', 'rewardConditions', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(gameId);
+      }
+
+      match /gameMemories/{gameId} {
+        allow get: if isOwner(userId) && isValidId(gameId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         incoming().keys().hasAll(['userId', 'gameId', 'gameName', 'gamesPlayed', 'bestScore', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameId', 'gameName', 'rulesNotes', 'controlMapping', 'activeStrategyName', 'successfulStrategies', 'failedStrategies', 'modelVersion', 'gamesPlayed', 'gamesCompleted', 'bestScore', 'averageScore', 'totalDurationMs', 'mistakeCount', 'learningStatus', 'createdAt', 'updatedAt']) &&
+                         isValidGameMemoryProfile(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         isValidGameMemoryProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().gameId == existing().gameId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['gameName', 'rulesNotes', 'controlMapping', 'activeStrategyName', 'successfulStrategies', 'failedStrategies', 'modelVersion', 'gamesPlayed', 'gamesCompleted', 'bestScore', 'averageScore', 'totalDurationMs', 'mistakeCount', 'learningStatus', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(gameId);
+      }
+
+      match /gameSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'gameId', 'gameName', 'mode', 'outcome', 'score', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameId', 'gameName', 'category', 'mode', 'strategyUsed', 'outcome', 'score', 'actionsTaken', 'mistakesCount', 'durationMs', 'verificationNote', 'createdAt', 'updatedAt']) &&
+                         isValidGameSessionRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidGameSessionRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().gameId == existing().gameId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['outcome', 'score', 'actionsTaken', 'mistakesCount', 'durationMs', 'verificationNote', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+    }
+  }
+}
