@@ -78,6 +78,28 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
+      - name: Restore optional Google Services config from secret
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${'$'}{{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${'$'}GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
+            echo "${'$'}GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
+
+      - name: Generate debug.keystore if missing
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Grant execute permission for gradlew if present
         run: |
           if [ -f "./gradlew" ]; then
