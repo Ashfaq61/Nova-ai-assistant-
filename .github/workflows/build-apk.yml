@@ -72,24 +72,26 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
-      - name: Decode stable debug.keystore from secret
+      - name: Create debug keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing GitHub Secret DEBUG_KEYSTORE_BASE64. Encode your stable debug.keystore (alias 'androiddebugkey', storepass/keypass 'android') with 'base64 -w 0 debug.keystore' and add it under Settings -> Secrets and variables -> Actions -> DEBUG_KEYSTORE_BASE64."
-            exit 1
+            rm -f debug.keystore
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "::warning::Temporary keystore use hua. Har build ki SHA-1 badlegi, Google Sign-In kaam nahi karega, aur update install ke liye purani app uninstall karni parhegi."
+          else
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            if [ ! -s "debug.keystore" ]; then
+              echo "::error::Decoded debug.keystore is empty. Verify DEBUG_KEYSTORE_BASE64 contains valid base64 data."
+              exit 1
+            fi
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
+              echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and storePassword/keyPassword are 'android'."
+              exit 1
+            }
+            echo "Stable debug.keystore decoded and verified at repo root."
           fi
-          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          if [ ! -s "debug.keystore" ]; then
-            echo "::error::Decoded debug.keystore is empty. Verify DEBUG_KEYSTORE_BASE64 contains valid base64 data."
-            exit 1
-          fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
-            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and storePassword/keyPassword are 'android'."
-            exit 1
-          }
-          echo "Stable debug.keystore decoded and verified at repo root."
 
       - name: Restore optional Google Services config from secret
         env:
@@ -277,16 +279,18 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
           fi
 
-      - name: Decode stable debug.keystore from secret
+      - name: Create debug keystore
         if: steps.check_secrets.outputs.ready == 'true'
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing GitHub Secret DEBUG_KEYSTORE_BASE64."
-            exit 1
+            rm -f debug.keystore
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "::warning::Temporary keystore use hua. Har build ki SHA-1 badlegi, Google Sign-In kaam nahi karega, aur update install ke liye purani app uninstall karni parhegi."
+          else
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
           fi
-          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
 
       - name: Decode encrypted release keystore
         if: steps.check_secrets.outputs.ready == 'true'
