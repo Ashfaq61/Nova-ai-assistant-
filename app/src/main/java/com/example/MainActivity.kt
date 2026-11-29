@@ -14,33 +14,36 @@ import com.example.background.BackgroundEngineController
 import com.example.background.BackgroundEngineStateStore
 import com.example.background.ReliabilityDiagnosticEngine
 import com.example.crash.CrashReporter
-import com.example.security.configureAppCheck
+import com.example.data.local.FirebaseBootstrap
+import com.example.data.local.FirebaseBootstrapStatus
 import com.example.ui.NovaEarningApp
 import com.example.ui.theme.NovaEarningTheme
 import com.example.worker.DailyResearchNotifier
-import com.google.firebase.FirebaseApp
 
 class MainActivity : ComponentActivity() {
 
     private var navTargetState by mutableStateOf<String?>(null)
     private var pendingCrashLogState by mutableStateOf<String?>(null)
+    private var firebaseStatusState by mutableStateOf(FirebaseBootstrapStatus())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Ensure global crash reporter is installed even if component test launches MainActivity directly.
         CrashReporter.install(applicationContext)
         super.onCreate(savedInstanceState)
 
-        // 1. Firebase & App Check initialization
-        try {
-            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
-                FirebaseApp.initializeApp(applicationContext)
+        // 1. Firebase (FirebaseApp, AppCheck, Auth, Firestore) safe initialization with Guest fallback
+        firebaseStatusState = try {
+            val status = FirebaseBootstrap.tryInitAll(applicationContext, intent)
+            if (!status.allReady) {
+                Log.w(TAG, "Firebase init incomplete (${status.failureReason}); enabling Guest/Offline fallback.")
             }
-            configureAppCheck(this, intent)
+            status
         } catch (t: Throwable) {
-            Log.e(TAG, "Firebase/AppCheck init failed in MainActivity.onCreate", t)
+            Log.e(TAG, "Firebase/AppCheck/Auth/Firestore init failed in MainActivity.onCreate; falling back to Guest mode", t)
+            FirebaseBootstrapStatus(failureReason = t.message ?: "Firebase init error")
         }
 
-        // 2. Local storage / Room-DataStore warmup check
+        // 2. Local storage / DataStore warmup check
         try {
             BackgroundEngineStateStore(applicationContext)
         } catch (t: Throwable) {
@@ -97,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     onNavTargetHandled = { navTargetState = null },
                     initialCrashLog = pendingCrashLogState,
                     onCrashLogCleared = { pendingCrashLogState = null },
+                    firebaseBootstrapStatus = firebaseStatusState,
                 )
             }
         }

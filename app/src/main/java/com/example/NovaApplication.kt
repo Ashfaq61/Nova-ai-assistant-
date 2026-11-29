@@ -6,9 +6,8 @@ import androidx.work.WorkManager
 import com.example.background.BackgroundEngineStateStore
 import com.example.background.ReliabilityDiagnosticEngine
 import com.example.crash.CrashReporter
-import com.example.security.configureAppCheck
+import com.example.data.local.FirebaseBootstrap
 import com.example.worker.DailyResearchNotifier
-import com.google.firebase.FirebaseApp
 
 class NovaApplication : Application() {
 
@@ -17,14 +16,14 @@ class NovaApplication : Application() {
         CrashReporter.install(this)
         super.onCreate()
 
-        // 1. Firebase & App Check initialization
+        // 1. Firebase (FirebaseApp, AppCheck, Auth, Firestore) safe initialization
         try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
+            val fbStatus = FirebaseBootstrap.tryInitAll(this, null)
+            if (!fbStatus.allReady) {
+                Log.w(TAG, "Firebase incomplete (${fbStatus.failureReason}); Guest/Offline fallback active.")
             }
-            configureAppCheck(this, null)
         } catch (t: Throwable) {
-            Log.e(TAG, "Firebase/AppCheck init failed in Application.onCreate", t)
+            Log.e(TAG, "Firebase bootstrap failed in Application.onCreate; continuing in Guest mode", t)
         }
 
         // 2. Local persistence / Room-DataStore warmup check

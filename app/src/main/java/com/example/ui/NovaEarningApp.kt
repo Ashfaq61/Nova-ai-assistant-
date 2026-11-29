@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -75,15 +76,19 @@ import com.example.R
 import com.example.background.BackgroundEngineStateStore
 import com.example.background.GlobalEngineMode
 import com.example.crash.CrashReporter
+import com.example.data.local.AppSessionIdentity
+import com.example.data.local.AuthSessionStore
+import com.example.data.local.FirebaseBootstrap
+import com.example.data.local.FirebaseBootstrapStatus
 import com.example.data.remote.InternetResearchService
 import com.example.data.repository.ResearchFirestoreRepository
 import com.example.domain.AutonomousCycleOrchestrator
 import com.example.domain.NovaAiResearchEngine
-import com.example.ui.components.CrashReportDialog
-import com.example.ui.components.StatusPill
 import com.example.gaming.data.GamingFirestoreRepository
 import com.example.gaming.data.GamingSettingsStore
 import com.example.gaming.ui.GamingViewModel
+import com.example.ui.components.CrashReportDialog
+import com.example.ui.components.StatusPill
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BackgroundControlScreen
 import com.example.ui.screens.DashboardScreen
@@ -97,10 +102,8 @@ import com.example.ui.screens.YouTubeResearchScreen
 import com.example.ui.screens.gaming.GamingCommandCenterScreen
 import com.example.ui.screens.performSignOut
 import com.example.worker.DailyResearchNotifier
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 object NovaRoutes {
@@ -165,8 +168,13 @@ fun NovaEarningApp(
     onNavTargetHandled: () -> Unit = {},
     initialCrashLog: String? = null,
     onCrashLogCleared: () -> Unit = {},
+    firebaseBootstrapStatus: FirebaseBootstrapStatus = FirebaseBootstrap.latestStatus,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val authSessionStore = remember(context) { AuthSessionStore(context) }
+    val isGuestSelected by authSessionStore.isGuestModeFlow.collectAsStateWithLifecycle(initialValue = false)
+
     var crashLogToShow by remember(initialCrashLog) {
         mutableStateOf(
             initialCrashLog ?: try {
@@ -178,16 +186,11 @@ fun NovaEarningApp(
         )
     }
 
-    val firebaseAuth = remember {
-        try {
-            Firebase.auth
-        } catch (t: Throwable) {
-            Log.e(APP_LOG_TAG, "FirebaseAuth unavailable; continuing without crashing", t)
-            null
-        }
+    val firebaseAuth = remember(firebaseBootstrapStatus) {
+        FirebaseBootstrap.safeAuthOrNull(context)
     }
 
-    var currentUser by remember {
+    var currentUser by remember(firebaseAuth) {
         mutableStateOf<FirebaseUser?>(
             try {
                 firebaseAuth?.currentUser
@@ -203,7 +206,7 @@ fun NovaEarningApp(
             onDispose { }
         } else {
             val listener = FirebaseAuth.AuthStateListener { auth ->
-                currentUser = auth.currentUser
+                currentUser = runCatching { auth.currentUser }.getOrNull()
             }
             try {
                 firebaseAuth.addAuthStateListener(listener)
@@ -219,23 +222,54 @@ fun NovaEarningApp(
         }
     }
 
+    // If Firebase init (FirebaseApp / Auth / Firestore) failed, fall back automatically to Guest mode.
+    val firebaseFailedAutoGuest = !firebaseBootstrapStatus.allReady || firebaseAuth == null
+    var allowAuthScreenDespiteFailure by remember { mutableStateOf(false) }
+
     val user = currentUser
-    if (user == null) {
+    val activeSession: AppSessionIdentity? = when {
+        user != null && firebaseBootstrapStatus.allReady -> AppSessionIdentity(
+            uid = user.uid,
+            displayName = user.displayName ?: user.email ?: "Nova Researcher",
+            subtitle = user.email ?: user.displayName ?: "Authenticated",
+            isGuest = false,
+        )
+        isGuestSelected -> AppSessionIdentity.guest()
+        firebaseFailedAutoGuest && !allowAuthScreenDespiteFailure -> AppSessionIdentity.guest(
+            fallbackReason = "Offline Auto-Fallback",
+        )
+        else -> null
+    }
+
+    if (activeSession == null) {
         AuthScreen(
             onAuthSuccess = {
+                scope.launch { authSessionStore.setGuestMode(false) }
                 currentUser = try {
                     firebaseAuth?.currentUser
                 } catch (_: Throwable) {
                     null
                 }
             },
+            onContinueAsGuest = {
+                allowAuthScreenDespiteFailure = false
+                scope.launch { authSessionStore.setGuestMode(true) }
+            },
+            firebaseBootstrapStatus = firebaseBootstrapStatus,
         )
     } else {
-        key(user.uid) {
+        key(activeSession.uid, activeSession.isGuest) {
             AuthenticatedNovaShell(
-                user = user,
+                session = activeSession,
+                firebaseReady = firebaseBootstrapStatus.allReady,
                 requestedNavTarget = requestedNavTarget,
                 onNavTargetHandled = onNavTargetHandled,
+                onExitGuestToSignIn = {
+                    scope.launch {
+                        authSessionStore.setGuestMode(false)
+                        allowAuthScreenDespiteFailure = true
+                    }
+                },
             )
         }
     }
@@ -268,20 +302,23 @@ fun NovaEarningApp(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AuthenticatedNovaShell(
-    user: FirebaseUser,
+    session: AppSessionIdentity,
+    firebaseReady: Boolean,
     requestedNavTarget: String?,
     onNavTargetHandled: () -> Unit,
+    onExitGuestToSignIn: () -> Unit,
     cicdViewModel: MainViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val useGuestLocalOnly = session.isGuest || !firebaseReady
 
     val discoveryViewModel: DiscoveryViewModel = viewModel(
-        key = "disc_${user.uid}",
+        key = "disc_${session.uid}_${useGuestLocalOnly}",
         factory = viewModelFactory {
             initializer {
-                val repo = ResearchFirestoreRepository(appContext)
+                val repo = ResearchFirestoreRepository(appContext, forceGuestMode = useGuestLocalOnly)
                 val internetService = InternetResearchService()
                 val aiEngine = NovaAiResearchEngine()
                 val orchestrator = AutonomousCycleOrchestrator(
@@ -295,36 +332,36 @@ private fun AuthenticatedNovaShell(
                     orchestrator = orchestrator,
                     aiEngine = aiEngine,
                     appContext = appContext,
-                    currentUserId = user.uid,
-                    userDisplayName = user.displayName ?: user.email ?: "Nova Researcher",
+                    currentUserId = session.uid,
+                    userDisplayName = session.displayName,
                 )
             }
         },
     )
 
     val backgroundEngineViewModel: BackgroundEngineViewModel = viewModel(
-        key = "bg_${user.uid}",
+        key = "bg_${session.uid}_${useGuestLocalOnly}",
         factory = viewModelFactory {
             initializer {
                 BackgroundEngineViewModel(
                     appContext = appContext,
-                    repository = ResearchFirestoreRepository(appContext),
+                    repository = ResearchFirestoreRepository(appContext, forceGuestMode = useGuestLocalOnly),
                     stateStore = BackgroundEngineStateStore(appContext),
-                    currentUserId = user.uid,
+                    currentUserId = session.uid,
                 )
             }
         },
     )
 
     val gamingViewModel: GamingViewModel = viewModel(
-        key = "gaming_${user.uid}",
+        key = "gaming_${session.uid}_${useGuestLocalOnly}",
         factory = viewModelFactory {
             initializer {
                 GamingViewModel(
                     appContext = appContext,
-                    repository = GamingFirestoreRepository(appContext),
+                    repository = GamingFirestoreRepository(appContext, forceGuestMode = useGuestLocalOnly),
                     settingsStore = GamingSettingsStore(appContext),
-                    currentUserId = user.uid,
+                    currentUserId = session.uid,
                 )
             }
         },
@@ -422,9 +459,13 @@ private fun AuthenticatedNovaShell(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = user.email ?: user.displayName ?: "Authenticated",
+                                text = session.subtitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (session.isGuest) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -448,18 +489,31 @@ private fun AuthenticatedNovaShell(
                             )
                             IconButton(
                                 onClick = {
-                                    performSignOut(
-                                        credentialManager = credentialManager,
-                                        scope = scope,
-                                    )
+                                    if (session.isGuest) {
+                                        onExitGuestToSignIn()
+                                    } else {
+                                        performSignOut(
+                                            context = context,
+                                            credentialManager = credentialManager,
+                                            scope = scope,
+                                        )
+                                    }
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("sign_out_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = stringResource(R.string.cd_sign_out),
+                                    imageVector = if (session.isGuest) {
+                                        Icons.AutoMirrored.Filled.Login
+                                    } else {
+                                        Icons.AutoMirrored.Filled.Logout
+                                    },
+                                    contentDescription = if (session.isGuest) {
+                                        stringResource(R.string.cd_exit_guest)
+                                    } else {
+                                        stringResource(R.string.cd_sign_out)
+                                    },
                                 )
                             }
                         }

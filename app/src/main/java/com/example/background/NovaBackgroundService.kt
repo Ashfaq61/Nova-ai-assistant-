@@ -9,6 +9,9 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.example.accessibility.NovaAssistAccessibilityService
+import com.example.data.local.AppSessionIdentity
+import com.example.data.local.AuthSessionStore
+import com.example.data.local.FirebaseBootstrap
 import com.example.data.local.GitHubPreferencesStore
 import com.example.data.model.ApprovalStatus
 import com.example.data.model.WorkTaskStatus
@@ -21,11 +24,8 @@ import com.example.gaming.data.GamingFirestoreRepository
 import com.example.gaming.data.GamingSettingsStore
 import com.example.gaming.domain.GameDiscoveryService
 import com.example.gaming.domain.GameSelfLearningEngine
-import com.example.security.configureAppCheck
 import com.example.worker.DailyResearchNotifier
 import com.example.worker.NovaAutonomousWorker
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,9 +47,9 @@ class NovaBackgroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         try {
-            configureAppCheck(applicationContext, null)
+            FirebaseBootstrap.tryInitAll(applicationContext, null)
         } catch (t: Throwable) {
-            Log.e(TAG, "AppCheck init failed in NovaBackgroundService.onCreate", t)
+            Log.e(TAG, "Firebase bootstrap failed in NovaBackgroundService.onCreate", t)
         }
         stateStore = BackgroundEngineStateStore(applicationContext)
         try {
@@ -201,7 +201,12 @@ class NovaBackgroundService : Service() {
     }
 
     private suspend fun runSingleBackgroundPass(cfg: BackgroundEngineConfig) {
-        val user = Firebase.auth.currentUser
+        val fbStatus = FirebaseBootstrap.tryInitAll(applicationContext, null)
+        val user = runCatching { FirebaseBootstrap.safeAuthOrNull(applicationContext)?.currentUser }.getOrNull()
+        val isGuest = AuthSessionStore(applicationContext).isGuestMode() || !fbStatus.allReady
+        val useGuestLocalOnly = isGuest || user == null
+        val activeUid = user?.uid ?: AppSessionIdentity.GUEST_UID
+
         val bgService = BackgroundChannelAndSecurityService()
         val gitHubStore = GitHubPreferencesStore(applicationContext)
 
@@ -211,15 +216,15 @@ class NovaBackgroundService : Service() {
             val ghStatus = bgService.checkGitHubBuildStatus(gitHubStore)
             stateStore.updateGitHubMonitorSummary(ghStatus)
 
-            if (user == null) {
+            if (user == null && !isGuest) {
                 stateStore.updateCurrentActivity(
-                    statusLabel = "Waiting for Google Sign-In",
-                    currentTask = "Sign in to sync Firestore research & task queue",
+                    statusLabel = "Waiting for Google Sign-In or Guest Mode",
+                    currentTask = "Sign in or select Guest Mode to run research & task queue",
                 )
                 return
             }
 
-            val repo = ResearchFirestoreRepository(applicationContext)
+            val repo = ResearchFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
             val internetService = InternetResearchService()
             val aiEngine = NovaAiResearchEngine()
             val orchestrator = AutonomousCycleOrchestrator(
@@ -371,7 +376,7 @@ class NovaBackgroundService : Service() {
             val gamingSettings = GamingSettingsStore(applicationContext).getSettings()
             if (gamingSettings.backgroundOfflineLearningEnabled) {
                 stateStore.updateCurrentActivity("Running (Gaming Lab)", "Running offline self-learning simulation...")
-                val gamingRepo = GamingFirestoreRepository(applicationContext)
+                val gamingRepo = GamingFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
                 val builtInTarget = GameDiscoveryService().builtInAdapterCatalog().first()
                 val existingMem = gamingRepo.getGameMemoryOnce(builtInTarget.id).getOrNull()
                 val learningOutcome = GameSelfLearningEngine().runControlledOfflineTraining(builtInTarget, existingMem)
@@ -380,12 +385,14 @@ class NovaBackgroundService : Service() {
             }
 
             // Activity #9: Optional Backend Sync + timestamp update
-            val syncSummary = JSONObject().apply {
-                put("platformsTracked", platforms.size)
-                put("tasksTracked", tasks.size)
-                put("githubStatus", ghStatus)
+            if (!useGuestLocalOnly) {
+                val syncSummary = JSONObject().apply {
+                    put("platformsTracked", platforms.size)
+                    put("tasksTracked", tasks.size)
+                    put("githubStatus", ghStatus)
+                }
+                bgService.syncWithOptionalBackend(cfg.backendSchedulerUrl, activeUid, syncSummary)
             }
-            bgService.syncWithOptionalBackend(cfg.backendSchedulerUrl, user.uid, syncSummary)
             stateStore.recordSyncCompleted(System.currentTimeMillis())
             stateStore.updateCurrentActivity("Running (Monitoring)", "Idle between cycles • Next check ready")
         } catch (e: CancellationException) {

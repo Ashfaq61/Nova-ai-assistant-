@@ -1,7 +1,9 @@
 package com.example.gaming.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
+import com.example.data.local.AppSessionIdentity
 import com.example.data.repository.OperationType
 import com.example.data.repository.handleFirestoreError
 import com.example.gaming.model.GameCatalogItem
@@ -12,6 +14,7 @@ import com.example.gaming.model.GameSessionMode
 import com.example.gaming.model.GameSessionRecord
 import com.example.gaming.model.QaSupportStatus
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -29,28 +32,76 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class GamingFirestoreRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
+    context: Context,
+    private val forceGuestMode: Boolean = false,
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    private val appContext: Context = context.applicationContext
+    private val localStore: LocalGamingStore = LocalGamingStore(appContext)
 
-    private fun requireUserId(): String {
-        return auth.currentUser?.uid
+    private val auth: FirebaseAuth? = if (forceGuestMode) {
+        null
+    } else {
+        try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            if (FirebaseApp.getApps(appContext).isEmpty()) null else Firebase.auth
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseAuth unavailable; using local gaming DataStore", t)
+            null
+        }
+    }
+
+    private val db: FirebaseFirestore? = if (forceGuestMode) {
+        null
+    } else {
+        try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                null
+            } else {
+                val dbId = runCatching { appContext.getString(R.string.firestore_database_id) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                if (dbId != null) {
+                    FirebaseFirestore.getInstance(dbId)
+                } else {
+                    FirebaseFirestore.getInstance()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseFirestore unavailable; using local gaming DataStore", t)
+            null
+        }
+    }
+
+    private fun isCloudEnabled(): Boolean {
+        val firebaseAuth = auth
+        if (forceGuestMode || db == null || firebaseAuth == null) return false
+        return runCatching { firebaseAuth.currentUser != null }.getOrDefault(false)
+    }
+
+    private fun requireCloudUserId(): String {
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore gaming records.")
     }
 
-    private fun userDocRef(uid: String) = db.collection("users").document(uid)
+    private fun userDocRef(firestore: FirebaseFirestore, uid: String) =
+        firestore.collection("users").document(uid)
 
     fun observeGames(userId: String): Flow<List<GameCatalogItem>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeGames())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/games"
         emitAll(
-            userDocRef(uid).collection("games")
+            userDocRef(firestore, uid).collection("games")
                 .orderBy("compatibilityScore", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -61,16 +112,21 @@ class GamingFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     fun observeGameMemories(userId: String): Flow<List<GameMemoryProfile>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeGameMemories())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/gameMemories"
         emitAll(
-            userDocRef(uid).collection("gameMemories")
+            userDocRef(firestore, uid).collection("gameMemories")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -81,16 +137,21 @@ class GamingFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     fun observeGameSessions(userId: String): Flow<List<GameSessionRecord>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeGameSessions())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/gameSessions"
         emitAll(
-            userDocRef(uid).collection("gameSessions")
+            userDocRef(firestore, uid).collection("gameSessions")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(100)
                 .snapshots()
@@ -102,21 +163,25 @@ class GamingFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     suspend fun getGamesOnce(): Result<List<GameCatalogItem>> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching { localStore.getGamesOnce() }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
+            val uid = requireCloudUserId()
             path = "users/$uid/games"
-            val snapshot = userDocRef(uid).collection("games").get().await()
+            val snapshot = userDocRef(firestore, uid).collection("games").get().await()
             Result.success(
                 snapshot.toObjects(
                     GameCatalogItem::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )
+                ),
             )
         } catch (e: CancellationException) {
             throw e
@@ -127,18 +192,22 @@ class GamingFirestoreRepository(
     }
 
     suspend fun getGameMemoryOnce(gameId: String): Result<GameMemoryProfile?> {
+        val cleanId = sanitizeDocumentId(gameId)
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching { localStore.getGameMemoryOnce(cleanId) }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val cleanId = sanitizeDocumentId(gameId)
-            val ref = userDocRef(uid).collection("gameMemories").document(cleanId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("gameMemories").document(cleanId)
             path = ref.path
             val snapshot = ref.get().await()
             Result.success(
                 snapshot.toObject(
                     GameMemoryProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )
+                ),
             )
         } catch (e: CancellationException) {
             throw e
@@ -149,11 +218,17 @@ class GamingFirestoreRepository(
     }
 
     suspend fun saveOrUpdateGame(item: GameCatalogItem): Result<String> {
+        val docId = sanitizeDocumentId(item.id.ifBlank { "${item.category}_${item.gameName}" })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.saveOrUpdateGame(AppSessionIdentity.GUEST_UID, item, docId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val docId = sanitizeDocumentId(item.id.ifBlank { "${item.category}_${item.gameName}" })
-            val ref = userDocRef(uid).collection("games").document(docId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("games").document(docId)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -180,7 +255,7 @@ class GamingFirestoreRepository(
                         "pakistanEligible" to item.pakistanEligible,
                         "rewardConditions" to item.rewardConditions.take(1000),
                         "updatedAt" to FieldValue.serverTimestamp(),
-                    )
+                    ),
                 ).await()
             }
             Result.success(docId)
@@ -193,11 +268,17 @@ class GamingFirestoreRepository(
     }
 
     suspend fun upsertGameMemory(profile: GameMemoryProfile): Result<String> {
+        val cleanGameId = sanitizeDocumentId(profile.gameId.ifBlank { profile.id.ifBlank { profile.gameName } })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.upsertGameMemory(AppSessionIdentity.GUEST_UID, profile, cleanGameId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val cleanGameId = sanitizeDocumentId(profile.gameId.ifBlank { profile.id.ifBlank { profile.gameName } })
-            val ref = userDocRef(uid).collection("gameMemories").document(cleanGameId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("gameMemories").document(cleanGameId)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -220,7 +301,7 @@ class GamingFirestoreRepository(
                         "mistakeCount" to profile.mistakeCount.coerceAtLeast(0L),
                         "learningStatus" to profile.learningStatus.take(80),
                         "updatedAt" to FieldValue.serverTimestamp(),
-                    )
+                    ),
                 ).await()
             }
             Result.success(cleanGameId)
@@ -233,11 +314,17 @@ class GamingFirestoreRepository(
     }
 
     suspend fun recordGameSession(session: GameSessionRecord): Result<String> {
+        val cleanGameId = sanitizeDocumentId(session.gameId.ifBlank { session.gameName })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.recordGameSession(AppSessionIdentity.GUEST_UID, session, cleanGameId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val cleanGameId = sanitizeDocumentId(session.gameId.ifBlank { session.gameName })
-            val ref = userDocRef(uid).collection("gameSessions").document()
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("gameSessions").document()
             path = ref.path
             val normalized = session.copy(
                 gameId = cleanGameId,
@@ -274,9 +361,13 @@ class GamingFirestoreRepository(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
+        if (exceptionToLog != null && auth?.currentUser?.uid == expectedUid) {
             handleFirestoreError(exceptionToLog, operationType, path)
         }
         throw error
+    }
+
+    companion object {
+        private const val TAG = "GamingRepo"
     }
 }

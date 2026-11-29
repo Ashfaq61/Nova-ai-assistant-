@@ -1,7 +1,10 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Log
 import com.example.R
+import com.example.data.local.AppSessionIdentity
+import com.example.data.local.LocalResearchStore
 import com.example.data.model.ApprovalStatus
 import com.example.data.model.AutonomousTaskItem
 import com.example.data.model.EarningPlatform
@@ -10,6 +13,7 @@ import com.example.data.model.UserResearchProfile
 import com.example.data.model.WorkTaskStatus
 import com.example.data.model.YouTubeResearchItem
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -27,26 +31,74 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class ResearchFirestoreRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
+    context: Context,
+    private val forceGuestMode: Boolean = false,
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    private val appContext: Context = context.applicationContext
+    private val localStore: LocalResearchStore = LocalResearchStore(appContext)
 
-    private fun requireUserId(): String {
-        return auth.currentUser?.uid
+    private val auth: FirebaseAuth? = if (forceGuestMode) {
+        null
+    } else {
+        try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            if (FirebaseApp.getApps(appContext).isEmpty()) null else Firebase.auth
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseAuth unavailable; using local research DataStore", t)
+            null
+        }
+    }
+
+    private val db: FirebaseFirestore? = if (forceGuestMode) {
+        null
+    } else {
+        try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                null
+            } else {
+                val dbId = runCatching { appContext.getString(R.string.firestore_database_id) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                if (dbId != null) {
+                    FirebaseFirestore.getInstance(dbId)
+                } else {
+                    FirebaseFirestore.getInstance()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "FirebaseFirestore unavailable; using local research DataStore", t)
+            null
+        }
+    }
+
+    private fun isCloudEnabled(): Boolean {
+        val firebaseAuth = auth
+        if (forceGuestMode || db == null || firebaseAuth == null) return false
+        return runCatching { firebaseAuth.currentUser != null }.getOrDefault(false)
+    }
+
+    private fun requireCloudUserId(): String {
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
-    private fun userDocRef(uid: String) = db.collection("users").document(uid)
+    private fun userDocRef(firestore: FirebaseFirestore, uid: String) =
+        firestore.collection("users").document(uid)
 
     fun observeProfile(userId: String): Flow<UserResearchProfile?> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeProfile(userId))
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
-        val ref = userDocRef(uid)
+        val ref = userDocRef(firestore, uid)
         emitAll(
             ref.snapshots()
                 .map { snapshot ->
@@ -57,16 +109,21 @@ class ResearchFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.GET, ref.path, uid)
-                }
+                },
         )
     }
 
     fun observePlatforms(userId: String): Flow<List<EarningPlatform>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observePlatforms())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/platforms"
         emitAll(
-            userDocRef(uid).collection("platforms")
+            userDocRef(firestore, uid).collection("platforms")
                 .orderBy("opportunityScore", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -77,16 +134,21 @@ class ResearchFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     fun observeYouTubeFindings(userId: String): Flow<List<YouTubeResearchItem>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeYouTubeFindings())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/youtubeFindings"
         emitAll(
-            userDocRef(uid).collection("youtubeFindings")
+            userDocRef(firestore, uid).collection("youtubeFindings")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -97,16 +159,21 @@ class ResearchFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     fun observeWorkTasks(userId: String): Flow<List<AutonomousTaskItem>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeWorkTasks())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/workTasks"
         emitAll(
-            userDocRef(uid).collection("workTasks")
+            userDocRef(firestore, uid).collection("workTasks")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -117,16 +184,21 @@ class ResearchFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
     fun observeResearchRuns(userId: String): Flow<List<ResearchCycleLog>> = flow {
-        val uid = requireUserId()
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null || userId == AppSessionIdentity.GUEST_UID) {
+            emitAll(localStore.observeResearchRuns())
+            return@flow
+        }
+        val uid = requireCloudUserId()
         check(uid == userId) { "User ID mismatch." }
         val path = "users/$uid/researchRuns"
         emitAll(
-            userDocRef(uid).collection("researchRuns")
+            userDocRef(firestore, uid).collection("researchRuns")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(30)
                 .snapshots()
@@ -138,7 +210,7 @@ class ResearchFirestoreRepository(
                 }
                 .catch { error ->
                     unwrapAndThrow(error, OperationType.LIST, path, uid)
-                }
+                },
         )
     }
 
@@ -147,10 +219,21 @@ class ResearchFirestoreRepository(
         targetRegion: String = "Pakistan",
         autoScheduleEnabled: Boolean = true,
     ): Result<Unit> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.ensureProfile(
+                    userId = AppSessionIdentity.GUEST_UID,
+                    displayName = displayName,
+                    targetRegion = targetRegion,
+                    autoScheduleEnabled = autoScheduleEnabled,
+                )
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val ref = userDocRef(uid)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -180,10 +263,21 @@ class ResearchFirestoreRepository(
         customSearchFocus: String,
         preferredPaymentMethods: String,
     ): Result<Unit> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.updateProfilePreferences(
+                    userId = AppSessionIdentity.GUEST_UID,
+                    autoScheduleEnabled = autoScheduleEnabled,
+                    customSearchFocus = customSearchFocus,
+                    preferredPaymentMethods = preferredPaymentMethods,
+                )
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val ref = userDocRef(uid)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid)
             path = ref.path
             ref.update(
                 mapOf(
@@ -191,7 +285,7 @@ class ResearchFirestoreRepository(
                     "customSearchFocus" to customSearchFocus.take(300),
                     "preferredPaymentMethods" to preferredPaymentMethods.take(300),
                     "updatedAt" to FieldValue.serverTimestamp(),
-                )
+                ),
             ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -203,16 +297,20 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun getExistingPlatformsOnce(): Result<List<EarningPlatform>> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching { localStore.getPlatformsOnce() }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
+            val uid = requireCloudUserId()
             path = "users/$uid/platforms"
-            val snapshot = userDocRef(uid).collection("platforms").get().await()
+            val snapshot = userDocRef(firestore, uid).collection("platforms").get().await()
             Result.success(
                 snapshot.toObjects(
                     EarningPlatform::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )
+                ),
             )
         } catch (e: CancellationException) {
             throw e
@@ -223,11 +321,15 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun getExistingYouTubeUrlsOnce(): Result<Set<String>> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching { localStore.getYouTubeUrlsOnce() }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
+            val uid = requireCloudUserId()
             path = "users/$uid/youtubeFindings"
-            val snapshot = userDocRef(uid).collection("youtubeFindings").get().await()
+            val snapshot = userDocRef(firestore, uid).collection("youtubeFindings").get().await()
             val urls = snapshot.documents.mapNotNull { it.getString("videoUrl") }.toSet()
             Result.success(urls)
         } catch (e: CancellationException) {
@@ -239,16 +341,20 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun getExistingTasksOnce(): Result<List<AutonomousTaskItem>> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching { localStore.getTasksOnce() }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
+            val uid = requireCloudUserId()
             path = "users/$uid/workTasks"
-            val snapshot = userDocRef(uid).collection("workTasks").get().await()
+            val snapshot = userDocRef(firestore, uid).collection("workTasks").get().await()
             Result.success(
                 snapshot.toObjects(
                     AutonomousTaskItem::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )
+                ),
             )
         } catch (e: CancellationException) {
             throw e
@@ -259,11 +365,17 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun saveOrUpdatePlatform(platform: EarningPlatform): Result<String> {
+        val docId = sanitizeDocumentId(platform.id.ifBlank { platform.platformName })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.saveOrUpdatePlatform(AppSessionIdentity.GUEST_UID, platform, docId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val docId = sanitizeDocumentId(platform.id.ifBlank { platform.platformName })
-            val ref = userDocRef(uid).collection("platforms").document(docId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("platforms").document(docId)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -308,11 +420,17 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun saveYouTubeFinding(item: YouTubeResearchItem): Result<String> {
+        val docId = sanitizeDocumentId(item.id.ifBlank { item.videoUrl.substringAfterLast("v=").take(32) + "_" + item.platformName })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.saveYouTubeFinding(AppSessionIdentity.GUEST_UID, item, docId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val docId = sanitizeDocumentId(item.id.ifBlank { item.videoUrl.substringAfterLast("v=").take(32) + "_" + item.platformName })
-            val ref = userDocRef(uid).collection("youtubeFindings").document(docId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("youtubeFindings").document(docId)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -331,7 +449,7 @@ class ResearchFirestoreRepository(
                         "verificationStatus" to item.verificationStatus,
                         "transcriptAnalyzed" to item.transcriptAnalyzed,
                         "updatedAt" to FieldValue.serverTimestamp(),
-                    )
+                    ),
                 ).await()
             }
             Result.success(docId)
@@ -344,11 +462,17 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun createWorkTask(task: AutonomousTaskItem): Result<String> {
+        val docId = sanitizeDocumentId(task.id.ifBlank { "${task.platformId}_${task.taskTitle}" })
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.createWorkTask(AppSessionIdentity.GUEST_UID, task, docId)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val docId = sanitizeDocumentId(task.id.ifBlank { "${task.platformId}_${task.taskTitle}" })
-            val ref = userDocRef(uid).collection("workTasks").document(docId)
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("workTasks").document(docId)
             path = ref.path
             val existing = ref.get().await()
             if (!existing.exists()) {
@@ -375,11 +499,29 @@ class ResearchFirestoreRepository(
         errorDetails: String? = null,
         verificationResult: String? = null,
     ): Result<Unit> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                require(taskId.isNotBlank()) { "Task ID must not be blank." }
+                localStore.updateWorkTaskStatus(
+                    taskId = taskId,
+                    status = status,
+                    aiPrepOutput = aiPrepOutput,
+                    verifiedRewardUsd = verifiedRewardUsd,
+                    failureReason = failureReason,
+                    startTimeMs = startTimeMs,
+                    completionTimeMs = completionTimeMs,
+                    retryCount = retryCount,
+                    errorDetails = errorDetails,
+                    verificationResult = verificationResult,
+                )
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
+            val uid = requireCloudUserId()
             require(taskId.isNotBlank()) { "Task ID must not be blank." }
-            val ref = userDocRef(uid).collection("workTasks").document(taskId)
+            val ref = userDocRef(firestore, uid).collection("workTasks").document(taskId)
             path = ref.path
             val updates = buildMap<String, Any?> {
                 put("status", status.name)
@@ -404,10 +546,16 @@ class ResearchFirestoreRepository(
     }
 
     suspend fun recordResearchRun(log: ResearchCycleLog): Result<String> {
+        val firestore = db
+        if (!isCloudEnabled() || firestore == null) {
+            return runCatching {
+                localStore.recordResearchRun(AppSessionIdentity.GUEST_UID, log)
+            }
+        }
         var path = "users"
         return try {
-            val uid = requireUserId()
-            val ref = userDocRef(uid).collection("researchRuns").document()
+            val uid = requireCloudUserId()
+            val ref = userDocRef(firestore, uid).collection("researchRuns").document()
             path = ref.path
             ref.set(log.toCreateMap(uid)).await()
             Result.success(ref.id)
@@ -439,9 +587,13 @@ class ResearchFirestoreRepository(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
+        if (exceptionToLog != null && auth?.currentUser?.uid == expectedUid) {
             handleFirestoreError(exceptionToLog, operationType, path)
         }
         throw error
+    }
+
+    companion object {
+        private const val TAG = "ResearchRepo"
     }
 }

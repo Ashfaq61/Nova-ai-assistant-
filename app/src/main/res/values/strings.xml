@@ -26,4 +26,8 @@
     <string name="crash_btn_copied">Copied</string>
     <string name="crash_btn_share">Share</string>
     <string name="crash_btn_clear">Clear</string>
+    <string name="auth_guest_continue">Continue without sign-in (Guest/Offline)</string>
+    <string name="auth_missing_client_id">Google Sign-In is unavailable because default_web_client_id was not found in this build. Tap \"Continue without sign-in (Guest/Offline)\" below to use all features with local storage.</string>
+    <string name="auth_firebase_unavailable">Firebase cloud services could not initialize in this build. You can continue offline in Guest Mode with local DataStore storage.</string>
+    <string name="cd_exit_guest">Exit Guest Mode to Sign In</string>
 </resources>
