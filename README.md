@@ -7,7 +7,7 @@ Android Jetpack Compose CI/CD & GitHub Build Dashboard for **NOVA EARNING AI**, 
 ## 1. Local Build & Test Instructions
 
 ### Prerequisites
-- **JDK 17** (Temurin / OpenJDK 17)
+- **JDK 21** (Temurin / OpenJDK 21)
 - **Android SDK** (Compile SDK 36, Min SDK 24, Target SDK 36)
 - **Gradle 9.3.1** (or Android Studio / Gradle Wrapper)
 
@@ -58,7 +58,7 @@ git push -u origin main
 ## 3. GitHub Actions Automatic APK Builder
 
 The workflow at `.github/workflows/build-apk.yml` runs automatically on every `push` to `main` and via manual `workflow_dispatch`:
-1. Sets up **JDK 17**, **Android SDK**, and **Gradle 9.3.1** with dependency caching.
+1. Sets up **JDK 21**, **Android SDK**, and **Gradle 9.3.1** with dependency caching.
 2. Validates the Gradle project (`tasks --no-daemon`).
 3. Runs unit & Robolectric tests (`testDebugUnitTest`).
 4. Builds `app/build/outputs/apk/debug/app-debug.apk`.

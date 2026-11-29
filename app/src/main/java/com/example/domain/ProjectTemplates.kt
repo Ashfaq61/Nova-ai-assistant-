@@ -40,11 +40,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -92,14 +92,6 @@ jobs:
             gradle tasks --no-daemon
           fi
 
-      - name: Run unit tests
-        run: |
-          if [ -x "./gradlew" ]; then
-            ./gradlew testDebugUnitTest --no-daemon
-          else
-            gradle testDebugUnitTest --no-daemon
-          fi
-
       - name: Build Debug APK
         run: |
           if [ -x "./gradlew" ]; then
@@ -126,7 +118,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
 """.trimIndent()

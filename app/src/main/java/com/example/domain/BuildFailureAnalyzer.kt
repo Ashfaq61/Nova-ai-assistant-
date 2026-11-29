@@ -111,16 +111,30 @@ object BuildFailureAnalyzer {
             )
         }
 
-        // 5. JDK version mismatch
+        // 4c. KSP / IntelliJ ApplicationManager null crash
+        if (logs.contains("ApplicationManager.getApplication() is null", ignoreCase = true)) {
+            return FailureDiagnosis(
+                category = "KSP Compiler Compatibility Error",
+                summary = "KSP failed initializing IntelliJ ApplicationManager in headless Gradle CI.",
+                suspectedFile = "gradle/libs.versions.toml",
+                lineHint = "googleDevtoolsKsp = \"2.3.14\"",
+                suggestedFix = "Align KSP with Kotlin 2.4.21 (use KSP 2.3.14+) and ensure Gradle runs on JDK 21.",
+                errorExcerpt = excerpt,
+                canRetryJob = false,
+            )
+        }
+
+        // 5. JDK version mismatch (AGP / Robolectric SDK 36)
         if (logs.contains("Unsupported class file major version", ignoreCase = true) ||
-            logs.contains("requires Java", ignoreCase = true)
+            logs.contains("requires Java", ignoreCase = true) ||
+            logs.contains("DefaultSdkProvider", ignoreCase = true)
         ) {
             return FailureDiagnosis(
                 category = "JDK Version Mismatch",
-                summary = "Gradle or AGP requires JDK 17+ in the CI runner.",
+                summary = "Gradle, AGP, or Robolectric Android SDK 36 requires JDK 21 in the CI runner.",
                 suspectedFile = ".github/workflows/build-apk.yml",
-                lineHint = "actions/setup-java@v4 -> java-version: '17'",
-                suggestedFix = "Ensure actions/setup-java@v4 uses java-version: '17' or '21' in .github/workflows/build-apk.yml.",
+                lineHint = "actions/setup-java@v4 -> java-version: '21'",
+                suggestedFix = "Ensure actions/setup-java@v4 uses java-version: '21' in .github/workflows/build-apk.yml.",
                 errorExcerpt = excerpt,
                 canRetryJob = false,
             )

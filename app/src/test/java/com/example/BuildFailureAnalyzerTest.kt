@@ -60,4 +60,31 @@ class BuildFailureAnalyzerTest {
         assertEquals(".github/workflows/build-apk.yml", diagnosis.suspectedFile)
         assertFalse(diagnosis.canRetryJob)
     }
+
+    @Test
+    fun `detects ksp ApplicationManager null failure`() {
+        val log = """
+            > Task :app:kspDebugKotlin FAILED
+            java.lang.NullPointerException: com.intellij.openapi.application.ApplicationManager.getApplication() is null
+        """.trimIndent()
+
+        val diagnosis = BuildFailureAnalyzer.analyze(log)
+        assertEquals("KSP Compiler Compatibility Error", diagnosis.category)
+        assertEquals("gradle/libs.versions.toml", diagnosis.suspectedFile)
+        assertFalse(diagnosis.canRetryJob)
+    }
+
+    @Test
+    fun `detects robolectric DefaultSdkProvider java version mismatch`() {
+        val log = """
+            ExampleRobolectricTest > classMethod FAILED
+                java.lang.UnsupportedOperationException
+                at DefaultSdkProvider.java:170
+        """.trimIndent()
+
+        val diagnosis = BuildFailureAnalyzer.analyze(log)
+        assertEquals("JDK Version Mismatch", diagnosis.category)
+        assertEquals(".github/workflows/build-apk.yml", diagnosis.suspectedFile)
+        assertFalse(diagnosis.canRetryJob)
+    }
 }
