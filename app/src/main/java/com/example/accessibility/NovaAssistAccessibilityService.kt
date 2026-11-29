@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.PowerManager
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,48 +44,64 @@ class NovaAssistAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val interactive = pm?.isInteractive ?: true
-        _runtimeState.update {
-            it.copy(
-                serviceConnected = true,
-                screenInteractive = interactive,
-                suspendedDueToScreenOff = !interactive,
-            )
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val interactive = pm?.isInteractive ?: true
+            _runtimeState.update {
+                it.copy(
+                    serviceConnected = true,
+                    screenInteractive = interactive,
+                    suspendedDueToScreenOff = !interactive,
+                )
+            }
+            registerScreenReceiver()
+        } catch (t: Throwable) {
+            Log.e(TAG, "onServiceConnected failed", t)
         }
-        registerScreenReceiver()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val interactive = pm?.isInteractive ?: true
-        val nodes = if (interactive) collectSafeVisibleNodes(rootInActiveWindow) else emptyList()
-        _runtimeState.update {
-            it.copy(
-                serviceConnected = true,
-                currentForegroundPackage = pkg,
-                screenInteractive = interactive,
-                suspendedDueToScreenOff = !interactive,
-                visibleNodes = nodes,
-                lastCapturedAtMs = System.currentTimeMillis(),
-            )
+        try {
+            val pkg = event?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val interactive = pm?.isInteractive ?: true
+            val nodes = if (interactive) collectSafeVisibleNodes(rootInActiveWindow) else emptyList()
+            _runtimeState.update {
+                it.copy(
+                    serviceConnected = true,
+                    currentForegroundPackage = pkg,
+                    screenInteractive = interactive,
+                    suspendedDueToScreenOff = !interactive,
+                    visibleNodes = nodes,
+                    lastCapturedAtMs = System.currentTimeMillis(),
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "onAccessibilityEvent failed", t)
         }
     }
 
     override fun onInterrupt() {
-        _runtimeState.update {
-            it.copy(suspendedDueToScreenOff = true)
+        try {
+            _runtimeState.update {
+                it.copy(suspendedDueToScreenOff = true)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "onInterrupt failed", t)
         }
     }
 
     override fun onDestroy() {
-        screenReceiver?.let { receiver ->
-            runCatching { unregisterReceiver(receiver) }
-        }
-        screenReceiver = null
-        _runtimeState.update {
-            it.copy(serviceConnected = false, visibleNodes = emptyList())
+        try {
+            screenReceiver?.let { receiver ->
+                runCatching { unregisterReceiver(receiver) }
+            }
+            screenReceiver = null
+            _runtimeState.update {
+                it.copy(serviceConnected = false, visibleNodes = emptyList())
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "onDestroy failed", t)
         }
         super.onDestroy()
     }
@@ -129,34 +147,48 @@ class NovaAssistAccessibilityService : AccessibilityService() {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF -> {
-                        _runtimeState.update {
-                            it.copy(
-                                screenInteractive = false,
-                                suspendedDueToScreenOff = true,
-                                visibleNodes = emptyList(),
-                            )
+                try {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            _runtimeState.update {
+                                it.copy(
+                                    screenInteractive = false,
+                                    suspendedDueToScreenOff = true,
+                                    visibleNodes = emptyList(),
+                                )
+                            }
+                        }
+                        Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                            val interactive = pm?.isInteractive ?: true
+                            _runtimeState.update {
+                                it.copy(
+                                    screenInteractive = interactive,
+                                    suspendedDueToScreenOff = !interactive,
+                                )
+                            }
                         }
                     }
-                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                        val interactive = pm?.isInteractive ?: true
-                        _runtimeState.update {
-                            it.copy(
-                                screenInteractive = interactive,
-                                suspendedDueToScreenOff = !interactive,
-                            )
-                        }
-                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "ScreenReceiver onReceive failed", t)
                 }
             }
         }
         screenReceiver = receiver
-        runCatching { registerReceiver(receiver, filter) }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed registering screen receiver", t)
+        }
     }
 
     companion object {
+        private const val TAG = "NovaA11yService"
         private val _runtimeState = MutableStateFlow(AccessibilityRuntimeState())
         val runtimeState: StateFlow<AccessibilityRuntimeState> = _runtimeState.asStateFlow()
     }

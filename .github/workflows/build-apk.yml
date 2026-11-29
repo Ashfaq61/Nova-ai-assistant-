@@ -15,7 +15,7 @@ on:
           - debug
           - release
       publish_release:
-        description: 'Create GitHub Release when release signing secrets are configured'
+        description: 'Create GitHub Release with direct APK download'
         required: false
         default: true
         type: boolean
@@ -58,6 +58,7 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           SDK_PACKAGES=(
             "platform-tools"
+            "platforms;android-35"
             "platforms;android-36"
             "platforms;android-36.1"
             "build-tools;36.0.0"
@@ -71,6 +72,25 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
+      - name: Decode stable debug.keystore from secret
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing GitHub Secret DEBUG_KEYSTORE_BASE64. Encode your stable debug.keystore (alias 'androiddebugkey', storepass/keypass 'android') with 'base64 -w 0 debug.keystore' and add it under Settings -> Secrets and variables -> Actions -> DEBUG_KEYSTORE_BASE64."
+            exit 1
+          fi
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+          if [ ! -s "debug.keystore" ]; then
+            echo "::error::Decoded debug.keystore is empty. Verify DEBUG_KEYSTORE_BASE64 contains valid base64 data."
+            exit 1
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
+            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and storePassword/keyPassword are 'android'."
+            exit 1
+          }
+          echo "Stable debug.keystore decoded and verified at repo root."
+
       - name: Restore optional Google Services config from secret
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -78,20 +98,8 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
             echo "Decoded app/google-services.json from repository secret."
-          fi
-
-      - name: Generate debug.keystore if missing
-        run: |
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          else
+            echo "GOOGLE_SERVICES_JSON_BASE64 not set; skipping google-services plugin (Guest/Offline mode enabled)."
           fi
 
       - name: Grant execute permission for gradlew if present
@@ -116,22 +124,18 @@ jobs:
             gradle assembleDebug --no-daemon
           fi
 
-      - name: Cleanup optional Google Services config
-        if: always()
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            rm -f app/google-services.json
-          fi
-
       - name: Verify Debug APK & extract metadata
         id: apk_meta
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: Expected APK not found at $APK_PATH"
+            echo "::error::Expected APK not found at $APK_PATH"
             exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
           fi
 
           APK_BYTES=$(stat -c%s "$APK_PATH")
@@ -155,9 +159,27 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Debug APK as GitHub Release asset
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-v${{ steps.apk_meta.outputs.version_name }}-b${{ steps.apk_meta.outputs.version_code }}
+          name: NOVA EARNING AI v${{ steps.apk_meta.outputs.version_name }} Debug (Build ${{ steps.apk_meta.outputs.version_code }})
+          files: app/build/outputs/apk/debug/app-debug.apk
+          body: |
+            ## NOVA EARNING AI — Debug APK
+            - **Direct APK:** `app-debug.apk`
+            - **Version:** `${{ steps.apk_meta.outputs.version_name }}` (code `${{ steps.apk_meta.outputs.version_code }}`)
+            - **Build Date:** `${{ steps.apk_meta.outputs.build_date }}`
+            - **Commit:** `${{ github.sha }}`
+            - **APK Size:** `${{ steps.apk_meta.outputs.apk_mb }}`
+            - **SHA-256:** `${{ steps.apk_meta.outputs.apk_sha256 }}`
+          draft: false
+          prerelease: true
 
       - name: Write Debug Build Summary
         if: always()
@@ -173,6 +195,10 @@ jobs:
           echo "| **APK Size** | ${{ steps.apk_meta.outputs.apk_mb }} (${{ steps.apk_meta.outputs.apk_bytes }} bytes) |" >> "$GITHUB_STEP_SUMMARY"
           echo "| **SHA-256** | \`${{ steps.apk_meta.outputs.apk_sha256 }}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| **Build Date** | ${{ steps.apk_meta.outputs.build_date }} |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup temporary secrets
+        if: always()
+        run: rm -f debug.keystore app/google-services.json
 
     outputs:
       version_name: ${{ steps.apk_meta.outputs.version_name }}
@@ -199,7 +225,7 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not configured yet. Skipping signed release build."
+            echo "Release signing secrets not configured yet. Skipping signed release build (never generating unsigned release APK)."
           fi
 
       - name: Set up JDK 21
@@ -225,11 +251,10 @@ jobs:
             echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
             exit 1
           fi
-          echo "ANDROID_HOME=$SDK_ROOT"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
           yes | sdkmanager --licenses > /dev/null || true
           SDK_PACKAGES=(
             "platform-tools"
+            "platforms;android-35"
             "platforms;android-36"
             "platforms;android-36.1"
             "build-tools;36.0.0"
@@ -252,20 +277,16 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
           fi
 
-      - name: Generate debug.keystore if missing
+      - name: Decode stable debug.keystore from secret
         if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing GitHub Secret DEBUG_KEYSTORE_BASE64."
+            exit 1
           fi
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
 
       - name: Decode encrypted release keystore
         if: steps.check_secrets.outputs.ready == 'true'
@@ -340,11 +361,9 @@ jobs:
             - **Commit:** `${{ github.sha }}`
             - **APK Size:** `${{ steps.release_meta.outputs.apk_mb }}`
             - **SHA-256:** `${{ steps.release_meta.outputs.apk_sha256 }}`
-
-            Verified with `apksigner` and unit tests (`testDebugUnitTest`).
           draft: false
           prerelease: false
 
       - name: Cleanup temporary secrets
         if: always()
-        run: rm -f "${{ runner.temp }}/release-upload.jks" app/google-services.json
+        run: rm -f "${{ runner.temp }}/release-upload.jks" debug.keystore app/google-services.json

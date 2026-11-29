@@ -144,8 +144,16 @@ class DiscoveryViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureUserProfile(displayName = userDisplayName)
-            NovaAutonomousWorker.scheduleDailyPipeline(appContext, enabled = true)
+            try {
+                repository.ensureUserProfile(displayName = userDisplayName)
+            } catch (t: Throwable) {
+                Log.e(TAG, "ensureUserProfile failed during DiscoveryViewModel init", t)
+            }
+            try {
+                NovaAutonomousWorker.scheduleDailyPipeline(appContext, enabled = true)
+            } catch (t: Throwable) {
+                Log.e(TAG, "WorkManager scheduleDailyPipeline failed during DiscoveryViewModel init", t)
+            }
         }
     }
 

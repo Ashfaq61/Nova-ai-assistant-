@@ -56,6 +56,14 @@ class NovaApplication : Application() {
         } catch (t: Throwable) {
             Log.e(TAG, "Accessibility status check failed in Application.onCreate", t)
         }
+
+        // 6. Foreground service & notification permission readiness check
+        try {
+            val fgsPermitted = com.example.background.BackgroundEngineController.hasRequiredForegroundServicePermissions(this)
+            Log.d(TAG, "Foreground service permissions granted=$fgsPermitted")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Foreground service permission check failed in Application.onCreate", t)
+        }
     }
 
     companion object {

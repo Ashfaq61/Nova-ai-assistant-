@@ -65,6 +65,7 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           SDK_PACKAGES=(
             "platform-tools"
+            "platforms;android-35"
             "platforms;android-36"
             "platforms;android-36.1"
             "build-tools;36.0.0"
@@ -78,26 +79,26 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
+      - name: Decode stable debug.keystore from secret
+        env:
+          DEBUG_KEYSTORE_BASE64: ${'$'}{{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${'$'}DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing GitHub Secret DEBUG_KEYSTORE_BASE64."
+            exit 1
+          fi
+          echo "${'$'}DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
+            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and passwords are 'android'."
+            exit 1
+          }
+
       - name: Restore optional Google Services config from secret
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${'$'}{{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "${'$'}GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
             echo "${'$'}GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-          fi
-
-      - name: Generate debug.keystore if missing
-        run: |
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Grant execute permission for gradlew if present
@@ -140,9 +141,22 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Debug APK as GitHub Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-latest
+          name: NOVA EARNING AI Debug APK
+          files: app/build/outputs/apk/debug/app-debug.apk
+          draft: false
+          prerelease: true
+
+      - name: Cleanup temporary secrets
+        if: always()
+        run: rm -f debug.keystore app/google-services.json
 """.trimIndent()
 
     val gitIgnoreTemplate = """
