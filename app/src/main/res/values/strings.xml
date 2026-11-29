@@ -20,4 +20,10 @@
     <string name="cd_emergency_stop">Emergency Stop All Gaming &amp; Automation</string>
     <string name="accessibility_service_label">NOVA Foreground Task Assistant</string>
     <string name="accessibility_service_description">User-authorized visibility monitor that detects when supported earning apps or games are active on screen and safely pauses automation when the screen turns off. Never performs hidden clicks or bypasses security protections.</string>
+    <string name="crash_dialog_title">Previous Crash Report</string>
+    <string name="crash_dialog_subtitle">An unexpected error occurred on the previous launch. You can copy, share, or clear this log.</string>
+    <string name="crash_btn_copy">Copy</string>
+    <string name="crash_btn_copied">Copied</string>
+    <string name="crash_btn_share">Share</string>
+    <string name="crash_btn_clear">Clear</string>
 </resources>

@@ -46,9 +46,17 @@ class NovaBackgroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        configureAppCheck(applicationContext, null)
+        try {
+            configureAppCheck(applicationContext, null)
+        } catch (t: Throwable) {
+            Log.e(TAG, "AppCheck init failed in NovaBackgroundService.onCreate", t)
+        }
         stateStore = BackgroundEngineStateStore(applicationContext)
-        DailyResearchNotifier.ensureChannels(applicationContext)
+        try {
+            DailyResearchNotifier.ensureChannels(applicationContext)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Notification channel setup failed in NovaBackgroundService.onCreate", t)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,15 +90,21 @@ class NovaBackgroundService : Service() {
             body = notifBody,
         )
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                DailyResearchNotifier.FOREGROUND_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(DailyResearchNotifier.FOREGROUND_NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    DailyResearchNotifier.FOREGROUND_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(DailyResearchNotifier.FOREGROUND_NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed; stopping service safely", t)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         if (mode == GlobalEngineMode.PAUSED) {

@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,10 +74,12 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.background.BackgroundEngineStateStore
 import com.example.background.GlobalEngineMode
+import com.example.crash.CrashReporter
 import com.example.data.remote.InternetResearchService
 import com.example.data.repository.ResearchFirestoreRepository
 import com.example.domain.AutonomousCycleOrchestrator
 import com.example.domain.NovaAiResearchEngine
+import com.example.ui.components.CrashReportDialog
 import com.example.ui.components.StatusPill
 import com.example.gaming.data.GamingFirestoreRepository
 import com.example.gaming.data.GamingSettingsStore
@@ -154,20 +157,65 @@ private val navItems = listOf(
     ),
 )
 
+private const val APP_LOG_TAG = "NovaEarningApp"
+
 @Composable
 fun NovaEarningApp(
     requestedNavTarget: String? = null,
     onNavTargetHandled: () -> Unit = {},
+    initialCrashLog: String? = null,
+    onCrashLogCleared: () -> Unit = {},
 ) {
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    var crashLogToShow by remember(initialCrashLog) {
+        mutableStateOf(
+            initialCrashLog ?: try {
+                CrashReporter.readCrashLog(context)
+            } catch (t: Throwable) {
+                Log.e(APP_LOG_TAG, "Failed loading crash_log.txt in NovaEarningApp", t)
+                null
+            },
+        )
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    val firebaseAuth = remember {
+        try {
+            Firebase.auth
+        } catch (t: Throwable) {
+            Log.e(APP_LOG_TAG, "FirebaseAuth unavailable; continuing without crashing", t)
+            null
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+    }
+
+    var currentUser by remember {
+        mutableStateOf<FirebaseUser?>(
+            try {
+                firebaseAuth?.currentUser
+            } catch (t: Throwable) {
+                Log.e(APP_LOG_TAG, "Failed reading FirebaseAuth.currentUser", t)
+                null
+            },
+        )
+    }
+
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            try {
+                firebaseAuth.addAuthStateListener(listener)
+            } catch (t: Throwable) {
+                Log.e(APP_LOG_TAG, "Failed adding AuthStateListener", t)
+            }
+            onDispose {
+                try {
+                    firebaseAuth.removeAuthStateListener(listener)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -175,7 +223,11 @@ fun NovaEarningApp(
     if (user == null) {
         AuthScreen(
             onAuthSuccess = {
-                currentUser = Firebase.auth.currentUser
+                currentUser = try {
+                    firebaseAuth?.currentUser
+                } catch (_: Throwable) {
+                    null
+                }
             },
         )
     } else {
@@ -186,6 +238,30 @@ fun NovaEarningApp(
                 onNavTargetHandled = onNavTargetHandled,
             )
         }
+    }
+
+    val activeCrashLog = crashLogToShow
+    if (!activeCrashLog.isNullOrBlank()) {
+        CrashReportDialog(
+            crashLog = activeCrashLog,
+            onClear = {
+                try {
+                    CrashReporter.clearCrashLog(context)
+                    crashLogToShow = null
+                    onCrashLogCleared()
+                } catch (t: Throwable) {
+                    Log.e(APP_LOG_TAG, "Failed clearing crash log state", t)
+                    crashLogToShow = null
+                }
+            },
+            onDismiss = {
+                try {
+                    crashLogToShow = null
+                } catch (t: Throwable) {
+                    Log.e(APP_LOG_TAG, "Failed dismissing crash dialog", t)
+                }
+            },
+        )
     }
 }
 
