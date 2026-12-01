@@ -86,19 +86,24 @@ object BackgroundEngineController {
         }
     }
 
-    fun startAll(context: Context, wifiOnly: Boolean = false) {
+    fun startAll(context: Context, wifiOnly: Boolean = false, intervalHours: Int = 24) {
         val appContext = context.applicationContext
         val store = BackgroundEngineStateStore(appContext)
         controllerScope.launch {
             try {
                 store.setGlobalMode(GlobalEngineMode.RUNNING, "Starting 24/7 Engine...")
-                store.updateNextScheduled(System.currentTimeMillis() + 15 * 60 * 1000L)
+                store.updateNextScheduled(System.currentTimeMillis() + intervalHours.coerceIn(1, 168) * 3_600_000L)
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed updating BackgroundEngineStateStore on startAll", t)
             }
         }
         try {
-            NovaAutonomousWorker.scheduleDailyPipeline(appContext, enabled = true, wifiOnly = wifiOnly)
+            NovaAutonomousWorker.scheduleDailyPipeline(
+                context = appContext,
+                enabled = true,
+                wifiOnly = wifiOnly,
+                intervalHours = intervalHours,
+            )
         } catch (t: Throwable) {
             Log.e(TAG, "Failed scheduling WorkManager pipeline", t)
         }
@@ -147,7 +152,7 @@ object BackgroundEngineController {
         controllerScope.launch {
             try {
                 val cfg = BackgroundEngineStateStore(appContext).getConfig()
-                startAll(appContext, wifiOnly = cfg.wifiOnlyResearch)
+                startAll(appContext, wifiOnly = cfg.wifiOnlyResearch, intervalHours = cfg.researchIntervalHours)
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed resuming background engine", t)
             }

@@ -4,17 +4,30 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.background.BackgroundEngineStateStore
+import com.example.background.ResearchHealthDiagnosticEngine
+import com.example.data.local.ResearchCredentialsConfig
+import com.example.data.local.ResearchCredentialsStore
 import com.example.data.model.AutonomousTaskItem
+import com.example.data.model.DashboardDatabaseMetrics
+import com.example.data.model.DiagnosticCheckResult
 import com.example.data.model.DiscoveryUiState
 import com.example.data.model.EarningPlatform
+import com.example.data.model.PlatformLifecycleStatus
 import com.example.data.model.ResearchCycleLog
+import com.example.data.model.SearchHistoryRecord
 import com.example.data.model.StreamState
+import com.example.data.model.TelegramPostRecord
+import com.example.data.model.TelegramSourceRecord
+import com.example.data.model.TelegramSourceType
 import com.example.data.model.UserResearchProfile
 import com.example.data.model.WorkTaskStatus
 import com.example.data.model.YouTubeResearchItem
+import com.example.data.remote.TelegramIngestionService
 import com.example.data.repository.ResearchFirestoreRepository
 import com.example.domain.AutonomousCycleOrchestrator
 import com.example.domain.NovaAiResearchEngine
+import com.example.domain.PlatformVerificationEngine
 import com.example.worker.NovaAutonomousWorker
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -27,6 +40,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class DiscoveryViewModel(
     private val repository: ResearchFirestoreRepository,
@@ -35,6 +49,9 @@ class DiscoveryViewModel(
     private val appContext: Context,
     private val currentUserId: String,
     private val userDisplayName: String,
+    private val telegramService: TelegramIngestionService = TelegramIngestionService(),
+    private val credentialsStore: ResearchCredentialsStore = ResearchCredentialsStore(appContext),
+    private val bgStateStore: BackgroundEngineStateStore = BackgroundEngineStateStore(appContext),
 ) : ViewModel() {
 
     private companion object {
@@ -102,7 +119,32 @@ class DiscoveryViewModel(
             initialValue = StreamState.Loading,
         )
 
+    private val searchHistoryStream: StateFlow<List<SearchHistoryRecord>> = repository.observeSearchHistory()
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    private val telegramSourcesStream: StateFlow<List<TelegramSourceRecord>> = repository.observeTelegramSources()
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    private val telegramPostsStream: StateFlow<List<TelegramPostRecord>> = repository.observeTelegramPosts()
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    private val dashboardMetricsStream: StateFlow<DashboardDatabaseMetrics> = repository.observeDashboardMetrics()
+        .catch { emit(DashboardDatabaseMetrics()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), DashboardDatabaseMetrics())
+
+    val credentialsConfigStream: StateFlow<ResearchCredentialsConfig> = credentialsStore.configFlow
+        .catch { emit(ResearchCredentialsConfig()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), ResearchCredentialsConfig())
+
     private data class ActionState(
+        val diagnostics: List<DiagnosticCheckResult> = emptyList(),
+        val featureAuditSummary: com.example.background.SystemFeatureAuditSummary = com.example.background.SystemFeatureAuditSummary(),
+        val isRunningDiagnostics: Boolean = false,
+        val isTestingTelegram: Boolean = false,
+        val telegramTestResultMessage: String? = null,
         val isRunningCycle: Boolean = false,
         val activePhaseLabel: String = "",
         val runningTaskId: String? = null,
@@ -112,7 +154,7 @@ class DiscoveryViewModel(
 
     private val actionState = MutableStateFlow(ActionState())
 
-    private val streamsTuple = combine(
+    private val coreTuple = combine(
         profileStream,
         platformsStream,
         youtubeStream,
@@ -128,13 +170,40 @@ class DiscoveryViewModel(
         )
     }
 
-    val uiState: StateFlow<DiscoveryUiState> = combine(streamsTuple, actionState) { base, action ->
+    private val secondaryTuple = combine(
+        searchHistoryStream,
+        telegramSourcesStream,
+        telegramPostsStream,
+        dashboardMetricsStream,
+        actionState,
+    ) { history, tgSources, tgPosts, metrics, action ->
+        SecondarySlice(history, tgSources, tgPosts, metrics, action)
+    }
+
+    private data class SecondarySlice(
+        val history: List<SearchHistoryRecord>,
+        val tgSources: List<TelegramSourceRecord>,
+        val tgPosts: List<TelegramPostRecord>,
+        val metrics: DashboardDatabaseMetrics,
+        val action: ActionState,
+    )
+
+    val uiState: StateFlow<DiscoveryUiState> = combine(coreTuple, secondaryTuple) { base, sec ->
         base.copy(
-            isRunningCycle = action.isRunningCycle,
-            activePhaseLabel = action.activePhaseLabel,
-            runningTaskId = action.runningTaskId,
-            statusMessage = action.statusMessage,
-            errorMessage = action.errorMessage,
+            searchHistory = sec.history,
+            telegramSources = sec.tgSources,
+            telegramPosts = sec.tgPosts,
+            dashboardMetrics = sec.metrics,
+            diagnostics = sec.action.diagnostics,
+            featureAuditSummary = sec.action.featureAuditSummary,
+            isRunningDiagnostics = sec.action.isRunningDiagnostics,
+            isTestingTelegram = sec.action.isTestingTelegram,
+            telegramTestResultMessage = sec.action.telegramTestResultMessage,
+            isRunningCycle = sec.action.isRunningCycle,
+            activePhaseLabel = sec.action.activePhaseLabel,
+            runningTaskId = sec.action.runningTaskId,
+            statusMessage = sec.action.statusMessage,
+            errorMessage = sec.action.errorMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -150,10 +219,17 @@ class DiscoveryViewModel(
                 Log.e(TAG, "ensureUserProfile failed during DiscoveryViewModel init", t)
             }
             try {
-                NovaAutonomousWorker.scheduleDailyPipeline(appContext, enabled = true)
+                val cfg = bgStateStore.getConfig()
+                NovaAutonomousWorker.scheduleDailyPipeline(
+                    context = appContext,
+                    enabled = true,
+                    wifiOnly = cfg.wifiOnlyResearch,
+                    intervalHours = cfg.researchIntervalHours,
+                )
             } catch (t: Throwable) {
                 Log.e(TAG, "WorkManager scheduleDailyPipeline failed during DiscoveryViewModel init", t)
             }
+            runFullHealthDiagnostics()
         }
     }
 
@@ -184,9 +260,10 @@ class DiscoveryViewModel(
                         it.copy(
                             isRunningCycle = false,
                             activePhaseLabel = "",
-                            statusMessage = "Cycle complete: ${log.newPlatformsCount} new platforms, ${log.freePlatformsCount} free, ${log.rejectedScamsCount} risky filtered.",
+                            statusMessage = "Cycle complete: ${log.newPlatformsCount} new saved, ${log.telegramPostsProcessed} Telegram posts, ${log.searchJobsCompleted} search jobs OK.",
                         )
                     }
+                    runFullHealthDiagnostics()
                 },
                 onFailure = { err ->
                     actionState.update {
@@ -196,6 +273,124 @@ class DiscoveryViewModel(
                             errorMessage = err.message ?: "Autonomous research cycle failed.",
                         )
                     }
+                },
+            )
+        }
+    }
+
+    fun runFullHealthDiagnostics() {
+        viewModelScope.launch {
+            actionState.update { it.copy(isRunningDiagnostics = true) }
+            val cfg = bgStateStore.getConfig()
+            val results = ResearchHealthDiagnosticEngine.runFullPipelineDiagnostics(appContext, repository, cfg)
+            val liveAudit = com.example.background.FeatureHealthAuditEngine.computeLiveAudit(appContext)
+            actionState.update {
+                it.copy(
+                    isRunningDiagnostics = false,
+                    diagnostics = results,
+                    featureAuditSummary = liveAudit,
+                )
+            }
+        }
+    }
+
+    fun addTelegramSource(rawHandleOrId: String, displayName: String, sourceType: TelegramSourceType) {
+        val clean = TelegramIngestionService.normalizeHandleOrId(rawHandleOrId)
+        if (clean.isBlank()) {
+            actionState.update { it.copy(errorMessage = "Enter a valid Telegram @handle, t.me link, or channel ID.") }
+            return
+        }
+        viewModelScope.launch {
+            val source = TelegramSourceRecord(
+                sourceId = "tg_${clean.lowercase(Locale.US)}",
+                channelHandleOrId = clean,
+                displayName = displayName.ifBlank { "@$clean" },
+                sourceType = sourceType.name,
+            )
+            repository.saveTelegramSource(source)
+            testTelegramSource(source)
+        }
+    }
+
+    fun deleteTelegramSource(sourceId: String) {
+        viewModelScope.launch {
+            repository.deleteTelegramSource(sourceId)
+            actionState.update { it.copy(statusMessage = "Telegram source removed.") }
+        }
+    }
+
+    fun testTelegramSource(source: TelegramSourceRecord) {
+        viewModelScope.launch {
+            actionState.update { it.copy(isTestingTelegram = true, telegramTestResultMessage = null) }
+            val botToken = credentialsStore.getTelegramBotToken()
+            val outcome = telegramService.testTelegramSource(source, botToken)
+            repository.saveTelegramSource(outcome.updatedSource)
+            if (outcome.samplePosts.isNotEmpty()) {
+                repository.saveTelegramPosts(outcome.samplePosts)
+            }
+            actionState.update {
+                it.copy(
+                    isTestingTelegram = false,
+                    telegramTestResultMessage = outcome.statusMessage,
+                    statusMessage = if (outcome.success) outcome.statusMessage else null,
+                    errorMessage = if (!outcome.success) outcome.statusMessage else null,
+                )
+            }
+            runFullHealthDiagnostics()
+        }
+    }
+
+    fun saveTelegramBotToken(token: String) {
+        viewModelScope.launch {
+            credentialsStore.saveTelegramBotToken(token)
+            actionState.update {
+                it.copy(
+                    statusMessage = if (token.isBlank()) {
+                        "Telegram Bot token cleared."
+                    } else {
+                        "Telegram Bot token encrypted & saved."
+                    },
+                )
+            }
+            runFullHealthDiagnostics()
+        }
+    }
+
+    fun saveSearchCredentials(googleKey: String, cx: String, youtubeKey: String) {
+        viewModelScope.launch {
+            credentialsStore.saveSearchCredentials(googleKey, cx, youtubeKey)
+            actionState.update { it.copy(statusMessage = "Research API credentials encrypted & saved.") }
+            runFullHealthDiagnostics()
+        }
+    }
+
+    fun updatePlatformStatus(platformId: String, newStatus: PlatformLifecycleStatus) {
+        viewModelScope.launch {
+            repository.updatePlatformStatus(platformId, newStatus).fold(
+                onSuccess = {
+                    actionState.update { it.copy(statusMessage = "Platform updated to ${newStatus.label}.") }
+                    runFullHealthDiagnostics()
+                },
+                onFailure = { err ->
+                    actionState.update { it.copy(errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
+    fun reverifyPlatform(platform: EarningPlatform) {
+        viewModelScope.launch {
+            val verified = PlatformVerificationEngine().verifyPlatform(
+                candidate = platform,
+                rawSource = null,
+                isExistingPlatform = true,
+            )
+            repository.saveOrUpdatePlatformWithResult(verified).fold(
+                onSuccess = {
+                    actionState.update { it.copy(statusMessage = "Re-verified ${platform.platformName}: ${verified.verificationStatus}") }
+                },
+                onFailure = { err ->
+                    actionState.update { it.copy(errorMessage = err.message) }
                 },
             )
         }
@@ -213,7 +408,13 @@ class DiscoveryViewModel(
                 preferredPaymentMethods = preferredMethods,
             ).fold(
                 onSuccess = {
-                    NovaAutonomousWorker.scheduleDailyPipeline(appContext, autoScheduleEnabled)
+                    val cfg = bgStateStore.getConfig()
+                    NovaAutonomousWorker.scheduleDailyPipeline(
+                        context = appContext,
+                        enabled = autoScheduleEnabled,
+                        wifiOnly = cfg.wifiOnlyResearch,
+                        intervalHours = cfg.researchIntervalHours,
+                    )
                     actionState.update {
                         it.copy(statusMessage = "Schedule & preferences saved.")
                     }
@@ -319,8 +520,29 @@ class DiscoveryViewModel(
         }
     }
 
+    fun retryFailedTask(task: AutonomousTaskItem) {
+        viewModelScope.launch {
+            repository.updateWorkTaskStatus(
+                taskId = task.id,
+                status = WorkTaskStatus.READY,
+                errorDetails = "",
+                failureReason = "",
+                verificationResult = "Queued for retry by user",
+            ).fold(
+                onSuccess = {
+                    actionState.update {
+                        it.copy(statusMessage = "Re-queued failed task for ${task.platformName}.")
+                    }
+                },
+                onFailure = { err ->
+                    actionState.update { it.copy(errorMessage = err.message) }
+                },
+            )
+        }
+    }
+
     fun clearMessages() {
-        actionState.update { it.copy(statusMessage = null, errorMessage = null) }
+        actionState.update { it.copy(statusMessage = null, errorMessage = null, telegramTestResultMessage = null) }
     }
 
     private fun unwrapStreamError(error: Throwable): Throwable {

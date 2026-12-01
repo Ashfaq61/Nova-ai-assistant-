@@ -1,22 +1,22 @@
 package com.example.gaming.domain
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.example.accessibility.AccessibilityRuntimeState
 import com.example.accessibility.NovaAssistAccessibilityService
+import com.example.domain.NovaAiGateway
 import com.example.gaming.model.VisionAnalysisResult
 import com.example.gaming.model.VisionScreenState
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import kotlin.math.abs
 
-class GameVisionEngine {
+class GameVisionEngine(
+    context: Context? = null,
+    private val aiGateway: NovaAiGateway = NovaAiGateway(context),
+) {
 
     private val visionSchema = Schema.obj(
         properties = mapOf(
@@ -32,16 +32,6 @@ class GameVisionEngine {
             "uncertaintyReason" to Schema.string(),
         ),
     )
-
-    private val visionModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = visionSchema
-            },
-        )
-    }
 
     /**
      * Computes percentage visual difference [0.0..100.0] between two screenshots using
@@ -129,17 +119,17 @@ class GameVisionEngine {
                 Identify buttons, game characters/objects, obstacles, score indicators, timers, OCR text,
                 win/lose state, and assign a truthful `confidencePercent` (0-100).
                 If the screen is blurry, loading, ambiguous, or non-game, classify `screenState` as `UNCERTAIN` and explain why.
+                Return ONLY JSON matching keys: screenState (${VisionScreenState.entries.map { it.name }}), detectedButtons, detectedObjects, obstacles, scoreText, timerText, ocrSummary, winOrLoseCondition, confidencePercent, uncertaintyReason.
             """.trimIndent()
 
-            val response = withTimeout(45_000L) {
-                visionModel.generateContent(
-                    content {
-                        image(bitmap)
-                        text(prompt)
-                    }
-                )
-            }
-            val obj = JSONObject(response.text ?: error("Empty Vision JSON response"))
+            val jsonText = aiGateway.generateWithImage(
+                bitmap = bitmap,
+                prompt = prompt,
+                responseMimeType = "application/json",
+                firebaseSchema = visionSchema,
+                timeoutMs = 45_000L,
+            ).getOrThrow()
+            val obj = JSONObject(jsonText)
             val stateEnum = VisionScreenState.fromRaw(obj.optString("screenState"))
             val confidence = obj.optInt("confidencePercent", 0).coerceIn(0, 100)
             val safe = stateEnum != VisionScreenState.UNCERTAIN && confidence >= minConfidencePercent

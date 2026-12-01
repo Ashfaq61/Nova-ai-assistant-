@@ -171,7 +171,8 @@ private fun YouTubeFindingCard(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "${item.channelName} • Platform: ${item.platformName}",
+                    text = "${item.channelName} • Platform: ${item.platformName}" +
+                        if (item.publishDate.isNotBlank()) " • ${item.publishDate.take(10)}" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -198,6 +199,8 @@ private fun YouTubeFindingCard(
             }
         }
 
+        YouTubeDetailLine("Mentioned Platforms", item.mentionedPlatforms)
+        YouTubeDetailLine("Description Links", item.descriptionLinks)
         YouTubeDetailLine("Registration Requirements", item.registrationRequirements)
         YouTubeDetailLine("Tasks & Payment Conditions", item.tasksAndPaymentConditions)
         YouTubeDetailLine("Claims Needing Independent Verification", item.claimsNeedingVerification)

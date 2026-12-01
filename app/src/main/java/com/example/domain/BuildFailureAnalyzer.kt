@@ -52,7 +52,23 @@ object BuildFailureAnalyzer {
             )
         }
 
-        // 2. Unit test failure
+        // 2. JDK version mismatch (AGP / Robolectric SDK 36) — check before generic test failure regex
+        if (logs.contains("Unsupported class file major version", ignoreCase = true) ||
+            logs.contains("requires Java", ignoreCase = true) ||
+            logs.contains("DefaultSdkProvider", ignoreCase = true)
+        ) {
+            return FailureDiagnosis(
+                category = "JDK Version Mismatch",
+                summary = "Gradle, AGP, or Robolectric Android SDK 36 requires JDK 21 in the CI runner.",
+                suspectedFile = ".github/workflows/build-apk.yml",
+                lineHint = "actions/setup-java@v4 -> java-version: '21'",
+                suggestedFix = "Ensure actions/setup-java@v4 uses java-version: '21' in .github/workflows/build-apk.yml.",
+                errorExcerpt = excerpt,
+                canRetryJob = false,
+            )
+        }
+
+        // 2b. Unit test failure
         testFailedRegex.find(logs)?.let { match ->
             val suite = match.groupValues[1]
             val testName = match.groupValues[2]

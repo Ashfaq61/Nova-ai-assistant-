@@ -8,15 +8,19 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 enum class PlatformCategory(val label: String) {
-    AI_EVALUATION("AI Evaluation"),
-    DATA_LABELING("Data Labeling"),
+    AI_EVALUATION("AI Evaluation & Training"),
+    DATA_LABELING("Data Annotation & Labeling"),
     FREELANCE("Freelancing"),
     MICROTASK("Microtasks"),
     SURVEY("Legitimate Surveys"),
     TRANSCRIPTION("Transcription"),
     TRANSLATION("Translation"),
+    WRITING("Writing & Editing"),
+    DESIGN("Design Opportunities"),
+    VIDEO_EDITING("Video Editing"),
+    DEVELOPER_BOUNTY("Developer & Bug Bounties"),
     CONTENT_CREATION("Content Creation"),
-    AFFILIATE("Zero-Fee Affiliate"),
+    AFFILIATE("Affiliate Programs"),
     COMPETITION("Skill Competition"),
     REWARD("Reward Platform");
 
@@ -47,6 +51,87 @@ enum class ApprovalStatus(val label: String) {
         fun fromRaw(raw: String?): ApprovalStatus =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING_REVIEW
     }
+}
+
+enum class RiskClassification(val label: String) {
+    VERIFIED("VERIFIED"),
+    NEEDS_REVIEW("NEEDS REVIEW"),
+    HIGH_RISK("HIGH RISK"),
+    SUSPICIOUS("SUSPICIOUS"),
+    UNAVAILABLE("UNAVAILABLE");
+
+    companion object {
+        fun fromRaw(raw: String?): RiskClassification =
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true)
+            } ?: NEEDS_REVIEW
+    }
+}
+
+enum class PlatformLifecycleStatus(val label: String) {
+    NEW_NEEDS_REVIEW("NEW — NEEDS REVIEW"),
+    VERIFIED("VERIFIED"),
+    NEEDS_REVIEW("NEEDS REVIEW"),
+    HIGH_RISK("HIGH RISK"),
+    SUSPICIOUS("SUSPICIOUS"),
+    ARCHIVED("ARCHIVED");
+
+    companion object {
+        fun fromRaw(raw: String?): PlatformLifecycleStatus =
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true)
+            } ?: NEW_NEEDS_REVIEW
+    }
+}
+
+enum class AutomationCapability(val label: String) {
+    MANUAL_ONLY("Manual Only"),
+    API_SUPPORTED("API Supported"),
+    BROWSER_AUTOMATION_SUPPORTED("Browser Automation Supported"),
+    APP_INTEGRATION_SUPPORTED("App Integration Supported"),
+    UNSUPPORTED("Unsupported"),
+    REQUIRES_HUMAN_APPROVAL("Requires Human Approval");
+
+    companion object {
+        fun fromRaw(raw: String?): AutomationCapability =
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true)
+            } ?: REQUIRES_HUMAN_APPROVAL
+    }
+}
+
+enum class TelegramSourceType(val label: String) {
+    PUBLIC("Public Channel"),
+    BOT_ADMIN("Authorized Bot Channel"),
+    PRIVATE("Private / Restricted Channel");
+
+    companion object {
+        fun fromRaw(raw: String?): TelegramSourceType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PUBLIC
+    }
+}
+
+enum class TelegramConnectionState(val label: String) {
+    CONNECTED_LIVE("Connected — Live updates working"),
+    PUBLIC_PREVIEW("Public Preview — Reading accessible public posts"),
+    WAITING_BOT_ADMIN("Waiting for Bot Admin Access"),
+    PRIVATE_AUTH_REQUIRED("Private Channel — Authorization Required"),
+    CONNECTION_FAILED("Connection Failed"),
+    LAST_SYNC_FAILED("Last Sync Failed");
+
+    companion object {
+        fun fromRaw(raw: String?): TelegramConnectionState =
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true)
+            } ?: PUBLIC_PREVIEW
+    }
+}
+
+enum class DiagnosticStatus(val label: String) {
+    PASS("PASS"),
+    FAIL("FAIL"),
+    NOT_CONFIGURED("NOT CONFIGURED"),
+    PERMISSION_REQUIRED("PERMISSION REQUIRED"),
 }
 
 enum class YouTubeVerificationStatus(val label: String) {
@@ -124,6 +209,21 @@ data class EarningPlatform(
     val userId: String = "",
     val platformName: String = "",
     val officialWebsite: String = "",
+    val normalizedUrl: String = "",
+    val description: String = "",
+    val earningMethod: String = "",
+    val requiredSkills: String = "",
+    val registrationUrl: String = "",
+    val fees: String = "",
+    val apiAvailable: Boolean = false,
+    val automatedWorkAllowed: Boolean = false,
+    val automationCapability: String = AutomationCapability.REQUIRES_HUMAN_APPROVAL.name,
+    val sourceType: String = "WEB_SEARCH",
+    val sourceUrl: String = "",
+    val discoveryDate: String = "",
+    val verificationStatus: String = RiskClassification.NEEDS_REVIEW.name,
+    val riskLevel: String = RiskClassification.NEEDS_REVIEW.name,
+    val platformStatus: String = PlatformLifecycleStatus.NEW_NEEDS_REVIEW.label,
     val androidAppLink: String? = null,
     val category: String = PlatformCategory.MICROTASK.name,
     val countryAvailability: String = "",
@@ -155,7 +255,7 @@ data class EarningPlatform(
         put("platformName", platformName.take(140))
         put("officialWebsite", officialWebsite.take(500))
         put("androidAppLink", androidAppLink?.take(500))
-        put("category", PlatformCategory.fromRaw(category).name)
+        put("category", firestoreSafeCategory(category))
         put("countryAvailability", countryAvailability.take(300))
         put("availableInPakistan", availableInPakistan)
         put("registrationRequirements", registrationRequirements.take(1000))
@@ -180,6 +280,24 @@ data class EarningPlatform(
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }.filterValues { it != null }.mapValues { it.value!! }
+
+    companion object {
+        private val firestoreAllowedCategories = setOf(
+            "AI_EVALUATION", "DATA_LABELING", "FREELANCE", "MICROTASK",
+            "SURVEY", "TRANSCRIPTION", "TRANSLATION", "CONTENT_CREATION",
+            "AFFILIATE", "COMPETITION", "REWARD",
+        )
+
+        fun firestoreSafeCategory(raw: String?): String {
+            val cat = PlatformCategory.fromRaw(raw)
+            if (cat.name in firestoreAllowedCategories) return cat.name
+            return when (cat) {
+                PlatformCategory.WRITING, PlatformCategory.DESIGN,
+                PlatformCategory.VIDEO_EDITING, PlatformCategory.DEVELOPER_BOUNTY -> "FREELANCE"
+                else -> "MICROTASK"
+            }
+        }
+    }
 }
 
 @Keep
@@ -190,6 +308,9 @@ data class YouTubeResearchItem(
     val videoTitle: String = "",
     val channelName: String = "",
     val videoUrl: String = "",
+    val publishDate: String = "",
+    val descriptionLinks: String = "",
+    val mentionedPlatforms: String = "",
     val platformName: String = "",
     val officialWebsite: String = "",
     val registrationRequirements: String = "",
@@ -280,6 +401,10 @@ data class ResearchCycleLog(
     val completedTasksCount: Long = 0L,
     val verifiedEarningsUsd: Double = 0.0,
     val pendingApprovalsCount: Long = 0L,
+    val searchJobsCompleted: Long = 0L,
+    val searchFailuresCount: Long = 0L,
+    val telegramPostsProcessed: Long = 0L,
+    val executedAtMs: Long = 0L,
     val errorNotes: String = "",
     val urduDailySummary: String = "",
     val selfImprovementNotes: String = "",
@@ -305,6 +430,68 @@ data class ResearchCycleLog(
     )
 }
 
+data class SearchHistoryRecord(
+    val id: Long = 0L,
+    val cycleId: String = "",
+    val query: String = "",
+    val source: String = "",
+    val searchDateMs: Long = 0L,
+    val resultUrl: String = "",
+    val extractedInfo: String = "",
+    val verificationStatus: String = RiskClassification.NEEDS_REVIEW.label,
+    val error: String = "",
+)
+
+data class TelegramSourceRecord(
+    val sourceId: String = "",
+    val channelHandleOrId: String = "",
+    val displayName: String = "",
+    val sourceType: String = TelegramSourceType.PUBLIC.name,
+    val connectionState: String = TelegramConnectionState.PUBLIC_PREVIEW.label,
+    val lastSyncMs: Long = 0L,
+    val lastMessageDate: String = "",
+    val lastMessageExcerpt: String = "",
+    val lastError: String = "",
+    val postsFetchedCount: Int = 0,
+)
+
+data class TelegramPostRecord(
+    val postId: String = "",
+    val sourceHandle: String = "",
+    val originalPostUrl: String = "",
+    val messageDate: String = "",
+    val textContent: String = "",
+    val extractedLinks: String = "",
+    val mediaInfo: String = "",
+    val documentInfo: String = "",
+    val extractedPlatformName: String = "",
+    val processed: Boolean = false,
+    val fetchedAtMs: Long = 0L,
+)
+
+data class DiagnosticCheckResult(
+    val id: String,
+    val componentName: String,
+    val status: DiagnosticStatus,
+    val details: String,
+    val errorMessage: String? = null,
+    val repairInstruction: String = "",
+    val checkedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class DashboardDatabaseMetrics(
+    val platformsDiscovered: Int = 0,
+    val platformsSaved: Int = 0,
+    val verifiedPlatforms: Int = 0,
+    val needsReviewPlatforms: Int = 0,
+    val highRiskPlatforms: Int = 0,
+    val telegramPostsProcessed: Int = 0,
+    val searchJobsCompleted: Int = 0,
+    val searchFailures: Int = 0,
+    val lastSuccessfulSyncMs: Long = 0L,
+    val nextScheduledSyncMs: Long = 0L,
+)
+
 data class ScheduleSlot(
     val hour24: Int,
     val timeLabel: String,
@@ -314,9 +501,9 @@ data class ScheduleSlot(
 )
 
 val DefaultDailySchedule: List<ScheduleSlot> = listOf(
-    ScheduleSlot(6, "06:00", "06:00_INTERNET_SEARCH", "Internet Search", "Google, Bing, Reddit, GitHub, Hugging Face & Remotive discovery"),
+    ScheduleSlot(6, "06:00", "06:00_INTERNET_SEARCH", "Internet Search", "RemoteOK, Remotive, Arbeitnow, Jobicy, HN, GitHub, Reddit & Web"),
     ScheduleSlot(7, "07:00", "07:00_YOUTUBE_RESEARCH", "YouTube Research", "Extract tutorials, official links, transcripts & Urdu summary"),
-    ScheduleSlot(8, "08:00", "08:00_PLATFORM_ANALYSIS", "Platform Filter & Scoring", "Check free terms, Pakistan support & reject scam schemes"),
+    ScheduleSlot(8, "08:00", "08:00_PLATFORM_ANALYSIS", "Telegram & Platform Verification", "Ingest Telegram channels, score legitimacy & filter scams"),
     ScheduleSlot(9, "09:00", "09:00_TASK_CHECK", "Task Queue Scan", "Prepare eligible work & isolate human-only approvals"),
     ScheduleSlot(14, "Active Hours", "ACTIVE_TASK_QUEUE", "Task Execution Queue", "Process AI-permitted prep tasks & track verified rewards"),
     ScheduleSlot(21, "21:00", "21:00_DAILY_REPORT", "Daily Report & Self-Improve", "Generate Urdu daily summary, notifications & query tuning"),
@@ -334,9 +521,18 @@ data class DiscoveryUiState(
     val youtubeState: StreamState<List<YouTubeResearchItem>> = StreamState.Loading,
     val tasksState: StreamState<List<AutonomousTaskItem>> = StreamState.Loading,
     val runsState: StreamState<List<ResearchCycleLog>> = StreamState.Loading,
+    val searchHistory: List<SearchHistoryRecord> = emptyList(),
+    val telegramSources: List<TelegramSourceRecord> = emptyList(),
+    val telegramPosts: List<TelegramPostRecord> = emptyList(),
+    val dashboardMetrics: DashboardDatabaseMetrics = DashboardDatabaseMetrics(),
+    val diagnostics: List<DiagnosticCheckResult> = emptyList(),
+    val isRunningDiagnostics: Boolean = false,
+    val isTestingTelegram: Boolean = false,
+    val telegramTestResultMessage: String? = null,
     val isRunningCycle: Boolean = false,
     val activePhaseLabel: String = "",
     val runningTaskId: String? = null,
+    val featureAuditSummary: com.example.background.SystemFeatureAuditSummary = com.example.background.SystemFeatureAuditSummary(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )

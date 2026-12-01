@@ -20,20 +20,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,10 +58,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.background.BackgroundEngineUiState
 import com.example.background.GlobalEngineMode
 import com.example.background.ReliabilityDisposition
+import com.example.data.local.ResearchCredentialsConfig
 import com.example.ui.components.MetricTile
 import com.example.ui.components.NovaPanelCard
 import com.example.ui.components.SectionHeader
@@ -69,8 +80,10 @@ fun BackgroundControlScreen(
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onStopAll: () -> Unit,
-    onSaveSettings: (wifiOnly: Boolean, telegramChannels: String, backendUrl: String) -> Unit,
+    onSaveSettings: (wifiOnly: Boolean, telegramChannels: String, backendUrl: String, intervalHours: Int, failureNotifs: Boolean) -> Unit,
     onRunReliabilityCheck: () -> Unit,
+    credsConfig: ResearchCredentialsConfig = ResearchCredentialsConfig(),
+    onSaveSearchCredentials: (googleKey: String, cx: String, youtubeKey: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -78,6 +91,13 @@ fun BackgroundControlScreen(
     var wifiOnly by rememberSaveable(cfg.wifiOnlyResearch) { mutableStateOf(cfg.wifiOnlyResearch) }
     var telegramChannels by rememberSaveable(cfg.telegramChannels) { mutableStateOf(cfg.telegramChannels) }
     var backendUrl by rememberSaveable(cfg.backendSchedulerUrl) { mutableStateOf(cfg.backendSchedulerUrl) }
+    var intervalHours by rememberSaveable(cfg.researchIntervalHours) { mutableIntStateOf(cfg.researchIntervalHours.coerceIn(6, 24)) }
+    var failureNotifs by rememberSaveable(cfg.failureNotificationsEnabled) { mutableStateOf(cfg.failureNotificationsEnabled) }
+
+    var googleSearchKey by rememberSaveable(credsConfig.hasGoogleSearchKey) { mutableStateOf("") }
+    var googleSearchCx by rememberSaveable(credsConfig.googleSearchCx) { mutableStateOf(credsConfig.googleSearchCx) }
+    var youtubeApiKey by rememberSaveable(credsConfig.hasYouTubeApiKey) { mutableStateOf("") }
+    var showKeys by rememberSaveable { mutableStateOf(false) }
 
     val (modeBg, modeFg) = when (cfg.globalMode) {
         GlobalEngineMode.RUNNING -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
@@ -277,9 +297,83 @@ fun BackgroundControlScreen(
                             checked = wifiOnly,
                             onCheckedChange = { checked ->
                                 wifiOnly = checked
-                                onSaveSettings(checked, telegramChannels, backendUrl)
+                                onSaveSettings(checked, telegramChannels, backendUrl, intervalHours, failureNotifs)
                             },
                             modifier = Modifier.testTag("wifi_only_switch"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Background Research Interval",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(6, 12, 24).forEach { hours ->
+                            FilterChip(
+                                selected = intervalHours == hours,
+                                onClick = {
+                                    intervalHours = hours
+                                    onSaveSettings(wifiOnly, telegramChannels, backendUrl, hours, failureNotifs)
+                                },
+                                label = { Text("Every ${hours}h") },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("interval_chip_${hours}h"),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = "Failure Alert Notifications",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = "Notify when scheduled background research fails repeatedly.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = failureNotifs,
+                            onCheckedChange = { checked ->
+                                failureNotifs = checked
+                                onSaveSettings(wifiOnly, telegramChannels, backendUrl, intervalHours, checked)
+                            },
+                            modifier = Modifier.testTag("failure_notifications_switch"),
                         )
                     }
 
@@ -404,7 +498,9 @@ fun BackgroundControlScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FilledTonalButton(
-                        onClick = { onSaveSettings(wifiOnly, telegramChannels, backendUrl) },
+                        onClick = {
+                            onSaveSettings(wifiOnly, telegramChannels, backendUrl, intervalHours, failureNotifs)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
@@ -413,6 +509,107 @@ fun BackgroundControlScreen(
                         Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Save Background Channels & Sync Settings")
+                    }
+                }
+            }
+
+            // 4b. Optional Encrypted Search & YouTube API Credentials
+            item {
+                NovaPanelCard {
+                    SectionHeader(
+                        title = "Optional Research API Credentials",
+                        icon = Icons.Filled.Key,
+                        trailing = {
+                            StatusPill(
+                                label = if (credsConfig.hasGoogleSearchKey || credsConfig.hasYouTubeApiKey) "CONFIGURED" else "PUBLIC MODE",
+                                containerColor = if (credsConfig.hasGoogleSearchKey || credsConfig.hasYouTubeApiKey) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (credsConfig.hasGoogleSearchKey || credsConfig.hasYouTubeApiKey) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        },
+                    )
+                    Text(
+                        text = "NOVA already searches live public endpoints (RemoteOK, Remotive, Arbeitnow, Jobicy, HN, Hugging Face, GitHub, Reddit, DuckDuckGo) without keys. Optionally add Google Custom Search API & YouTube Data API v3 keys (stored AES-GCM encrypted locally) to boost recall.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = googleSearchKey,
+                        onValueChange = { googleSearchKey = it },
+                        label = {
+                            Text(
+                                if (credsConfig.hasGoogleSearchKey) {
+                                    "Google Custom Search API Key (saved — enter new to replace)"
+                                } else {
+                                    "Google Custom Search API Key (optional)"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showKeys) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showKeys = !showKeys },
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                            ) {
+                                Icon(
+                                    imageVector = if (showKeys) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showKeys) "Hide keys" else "Show keys",
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("google_search_key_input"),
+                    )
+                    OutlinedTextField(
+                        value = googleSearchCx,
+                        onValueChange = { googleSearchCx = it },
+                        label = { Text("Google Search Engine CX ID (optional)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("google_search_cx_input"),
+                    )
+                    OutlinedTextField(
+                        value = youtubeApiKey,
+                        onValueChange = { youtubeApiKey = it },
+                        label = {
+                            Text(
+                                if (credsConfig.hasYouTubeApiKey) {
+                                    "YouTube Data API v3 Key (saved — enter new to replace)"
+                                } else {
+                                    "YouTube Data API v3 Key (optional)"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showKeys) VisualTransformation.None else PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("youtube_api_key_input"),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onSaveSearchCredentials(googleSearchKey.trim(), googleSearchCx.trim(), youtubeApiKey.trim())
+                            googleSearchKey = ""
+                            youtubeApiKey = ""
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("save_search_credentials_button"),
+                    ) {
+                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save Encrypted Research Keys")
                     }
                 }
             }

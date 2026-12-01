@@ -1,5 +1,6 @@
 package com.example.domain
 
+import android.content.Context
 import android.util.Log
 import com.example.data.model.ApprovalStatus
 import com.example.data.model.AutonomousTaskItem
@@ -13,19 +14,18 @@ import com.example.data.model.YouTubeResearchItem
 import com.example.data.model.YouTubeVerificationStatus
 import com.example.data.remote.RawWebDiscovery
 import com.example.data.remote.RawYouTubeDiscovery
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class NovaAiResearchEngine {
+class NovaAiResearchEngine(
+    context: Context? = null,
+    private val aiGateway: NovaAiGateway = NovaAiGateway(context),
+) {
 
     private companion object {
         const val TAG = "NovaAiResearchEngine"
@@ -89,40 +89,6 @@ class NovaAiResearchEngine {
         ),
     )
 
-    private val platformAnalyzerModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = platformAnalysisSchema
-            },
-        )
-    }
-
-    private val youtubeAnalyzerModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = youtubeAnalysisSchema
-            },
-        )
-    }
-
-    private val dailyReportModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = dailyReportSchema
-            },
-        )
-    }
-
-    private val workPrepModel by lazy {
-        Firebase.ai.generativeModel(modelName = MODEL_NAME)
-    }
-
     suspend fun evaluateDiscoveredSources(
         rawDiscoveries: List<RawWebDiscovery>,
         targetRegion: String,
@@ -152,15 +118,18 @@ class NovaAiResearchEngine {
                 4. Prioritize zero joining fee, Pakistan availability, trustworthy evidence, clear payout methods (Payoneer/Wise/Bank), and reasonable task times.
                 5. Skip platforms already in this existing list unless major new details appear: ${existingNames.joinToString(", ").take(600)}.
                 6. Write `urduSummary` in clear Urdu script summarizing whether it is free, works in Pakistan, and any risks.
+                7. Return ONLY valid JSON matching `{"platforms": [...]}` with enum category in ${PlatformCategory.entries.map { it.name }}, freeStatus in ${FreeStatus.entries.map { it.name }}, approvalStatus in ${ApprovalStatus.entries.map { it.name }}.
 
                 Findings:
                 $evidenceText
             """.trimIndent()
 
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                platformAnalyzerModel.generateContent(prompt)
-            }
-            val jsonString = response.text ?: error("Gemini returned an empty platform analysis response.")
+            val jsonString = aiGateway.generateText(
+                prompt = prompt,
+                responseMimeType = "application/json",
+                firebaseSchema = platformAnalysisSchema,
+                timeoutMs = AI_TIMEOUT_MS,
+            ).getOrThrow()
             val root = JSONObject(jsonString)
             val arr = root.optJSONArray("platforms") ?: return Result.success(emptyList())
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -221,6 +190,7 @@ class NovaAiResearchEngine {
                 Do NOT treat video claims or payment proof screenshots as verified facts.
                 Identify claims that require independent verification against official platform terms.
                 Provide a clear Urdu explanation in `urduExplanation`.
+                Return ONLY JSON with keys: platformName, officialWebsite, registrationRequirements, tasksAndPaymentConditions, claimsNeedingVerification, urduExplanation, verificationStatus (${YouTubeVerificationStatus.entries.map { it.name }}).
 
                 Title: ${raw.title}
                 Channel: ${raw.channelName}
@@ -229,10 +199,12 @@ class NovaAiResearchEngine {
                 Transcript/Captions: ${raw.transcriptExcerpt.ifBlank { "Captions not available" }}
             """.trimIndent()
 
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                youtubeAnalyzerModel.generateContent(prompt)
-            }
-            val jsonString = response.text ?: error("Gemini returned an empty YouTube analysis.")
+            val jsonString = aiGateway.generateText(
+                prompt = prompt,
+                responseMimeType = "application/json",
+                firebaseSchema = youtubeAnalysisSchema,
+                timeoutMs = AI_TIMEOUT_MS,
+            ).getOrThrow()
             val obj = JSONObject(jsonString)
 
             Result.success(
@@ -284,15 +256,11 @@ class NovaAiResearchEngine {
                 Instructions: ${task.taskInstructions}
             """.trimIndent()
 
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                workPrepModel.generateContent(prompt)
-            }
-            val text = response.text
-            if (text.isNullOrBlank()) {
-                Result.failure(Exception("AI returned an empty work preparation output."))
-            } else {
-                Result.success(text.trim())
-            }
+            val text = aiGateway.generateText(
+                prompt = prompt,
+                timeoutMs = AI_TIMEOUT_MS,
+            ).getOrThrow()
+            Result.success(text.trim())
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Task preparation timed out after 60 seconds."))
         } catch (e: CancellationException) {
@@ -338,16 +306,18 @@ class NovaAiResearchEngine {
                 - Previous research runs logged: ${pastRuns.size}
                 - Current run errors: ${errors.joinToString("; ").ifBlank { "None" }}
 
-                Tasks:
+                Tasks (return ONLY JSON with keys urduDailySummary, selfImprovementNotes, recommendedNextQueries):
                 1. `urduDailySummary`: Concise, helpful daily Urdu report covering discoveries, rejected scams, task queue, verified earnings, and errors.
                 2. `selfImprovementNotes`: Concrete reflection identifying better research sources, outdated methods to drop, worthwhile work types, and safe automation/tooling improvements (strictly never executing untrusted downloaded code).
                 3. `recommendedNextQueries`: 3 refined search queries for tomorrow's 06:00 & 07:00 cycles.
             """.trimIndent()
 
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                dailyReportModel.generateContent(prompt)
-            }
-            val jsonString = response.text ?: error("Empty daily report response.")
+            val jsonString = aiGateway.generateText(
+                prompt = prompt,
+                responseMimeType = "application/json",
+                firebaseSchema = dailyReportSchema,
+                timeoutMs = AI_TIMEOUT_MS,
+            ).getOrThrow()
             val obj = JSONObject(jsonString)
             val urdu = obj.optString("urduDailySummary")
             val selfNotes = obj.optString("selfImprovementNotes")

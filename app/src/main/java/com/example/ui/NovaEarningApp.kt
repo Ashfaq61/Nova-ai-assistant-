@@ -96,9 +96,15 @@ import com.example.ui.screens.DiscoveryHomeScreen
 import com.example.ui.screens.LogsRecoveryScreen
 import com.example.ui.screens.PlatformsScreen
 import com.example.ui.screens.RepoPushScreen
+import com.example.ui.screens.SearchHistoryAndLogsScreen
 import com.example.ui.screens.SigningReleasesScreen
+import com.example.ui.screens.TelegramSourcesScreen
 import com.example.ui.screens.WorkTasksScreen
 import com.example.ui.screens.YouTubeResearchScreen
+import androidx.activity.compose.BackHandler
+import com.example.ui.screens.assistant.AgentsHubScreen
+import com.example.ui.screens.assistant.AiChatAndVoiceScreen
+import com.example.ui.screens.assistant.ToolsCredentialsSettingsScreen
 import com.example.ui.screens.gaming.GamingCommandCenterScreen
 import com.example.ui.screens.performSignOut
 import com.example.worker.DailyResearchNotifier
@@ -112,6 +118,7 @@ object NovaRoutes {
     const val ROUTE_PLATFORMS = "platforms"
     const val ROUTE_TASKS = "tasks"
     const val ROUTE_CICD = "cicd"
+    const val ROUTE_ASSISTANT = "assistant"
 }
 
 private data class NavDestinationItem(
@@ -320,7 +327,7 @@ private fun AuthenticatedNovaShell(
             initializer {
                 val repo = ResearchFirestoreRepository(appContext, forceGuestMode = useGuestLocalOnly)
                 val internetService = InternetResearchService()
-                val aiEngine = NovaAiResearchEngine()
+                val aiEngine = NovaAiResearchEngine(appContext)
                 val orchestrator = AutonomousCycleOrchestrator(
                     context = appContext,
                     repository = repo,
@@ -334,6 +341,18 @@ private fun AuthenticatedNovaShell(
                     appContext = appContext,
                     currentUserId = session.uid,
                     userDisplayName = session.displayName,
+                )
+            }
+        },
+    )
+
+    val assistantViewModel: AssistantHubViewModel = viewModel(
+        key = "assistant_${session.uid}_${useGuestLocalOnly}",
+        factory = viewModelFactory {
+            initializer {
+                AssistantHubViewModel(
+                    appContext = appContext,
+                    forceGuestMode = useGuestLocalOnly,
                 )
             }
         },
@@ -368,6 +387,8 @@ private fun AuthenticatedNovaShell(
     )
 
     val discoveryState by discoveryViewModel.uiState.collectAsStateWithLifecycle()
+    val assistantState by assistantViewModel.uiState.collectAsStateWithLifecycle()
+    val credsConfig by discoveryViewModel.credentialsConfigStream.collectAsStateWithLifecycle()
     val bgState by backgroundEngineViewModel.uiState.collectAsStateWithLifecycle()
     val cicdState by cicdViewModel.uiState.collectAsStateWithLifecycle()
     val gamingState by gamingViewModel.uiState.collectAsStateWithLifecycle()
@@ -378,6 +399,7 @@ private fun AuthenticatedNovaShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var discoverySubTab by rememberSaveable { mutableIntStateOf(0) }
+    var assistantSubTab by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(gamingState.statusMessage, gamingState.errorMessage) {
         val msg = gamingState.errorMessage ?: gamingState.statusMessage
@@ -392,6 +414,14 @@ private fun AuthenticatedNovaShell(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             discoveryViewModel.clearMessages()
+        }
+    }
+
+    LaunchedEffect(assistantState.statusMessage, assistantState.errorMessage) {
+        val msg = assistantState.errorMessage ?: assistantState.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            assistantViewModel.clearMessages()
         }
     }
 
@@ -476,6 +506,16 @@ private fun AuthenticatedNovaShell(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            StatusPill(
+                                label = stringResource(R.string.nav_ai_hub),
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable {
+                                        navigateTo(NovaRoutes.ROUTE_ASSISTANT)
+                                    }
+                                    .testTag("topbar_ai_hub_button"),
+                            )
                             StatusPill(
                                 label = "24/7: ${bgState.config.globalMode.label}",
                                 containerColor = bgChipBg,
@@ -621,6 +661,18 @@ private fun AuthenticatedNovaShell(
                                     text = { Text("24/7 Engine & Tests", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     modifier = Modifier.testTag("discovery_tab_engine"),
                                 )
+                                Tab(
+                                    selected = discoverySubTab == 3,
+                                    onClick = { discoverySubTab = 3 },
+                                    text = { Text("Telegram", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("discovery_tab_telegram"),
+                                )
+                                Tab(
+                                    selected = discoverySubTab == 4,
+                                    onClick = { discoverySubTab = 4 },
+                                    text = { Text("Logs & Health", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("discovery_tab_logs_health"),
+                                )
                             }
 
                             when (discoverySubTab) {
@@ -646,8 +698,9 @@ private fun AuthenticatedNovaShell(
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
-                                else -> BackgroundControlScreen(
+                                2 -> BackgroundControlScreen(
                                     state = bgState,
+                                    credsConfig = credsConfig,
                                     onStartAll = {
                                         backgroundEngineViewModel.startAll()
                                         showToastMessage("24/7 Background Engine started.")
@@ -664,12 +717,51 @@ private fun AuthenticatedNovaShell(
                                         backgroundEngineViewModel.stopAll()
                                         showToastMessage("All background automation stopped.")
                                     },
-                                    onSaveSettings = { wifiOnly, tg, backend ->
-                                        backgroundEngineViewModel.saveBackgroundSettings(wifiOnly, tg, backend)
-                                        showToastMessage("Background channels & sync settings saved.")
+                                    onSaveSettings = { wifiOnly, tg, backend, intervalHours, failureNotifs ->
+                                        backgroundEngineViewModel.saveBackgroundSettings(
+                                            wifiOnly = wifiOnly,
+                                            telegramChannels = tg,
+                                            backendSchedulerUrl = backend,
+                                            researchIntervalHours = intervalHours,
+                                            failureNotificationsEnabled = failureNotifs,
+                                        )
+                                        showToastMessage("Background schedule, channels & sync settings saved.")
+                                    },
+                                    onSaveSearchCredentials = { gKey, cx, ytKey ->
+                                        discoveryViewModel.saveSearchCredentials(gKey, cx, ytKey)
                                     },
                                     onRunReliabilityCheck = {
                                         backgroundEngineViewModel.runReliabilityDiagnostics()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                3 -> TelegramSourcesScreen(
+                                    state = discoveryState,
+                                    credsConfig = credsConfig,
+                                    onAddSource = { handleOrId, displayName, sourceType ->
+                                        discoveryViewModel.addTelegramSource(handleOrId, displayName, sourceType)
+                                    },
+                                    onDeleteSource = { sourceId ->
+                                        discoveryViewModel.deleteTelegramSource(sourceId)
+                                    },
+                                    onTestSource = { source ->
+                                        discoveryViewModel.testTelegramSource(source)
+                                    },
+                                    onSaveBotToken = { token ->
+                                        discoveryViewModel.saveTelegramBotToken(token)
+                                    },
+                                    onSyncTelegramNow = {
+                                        discoveryViewModel.runCycleNow(
+                                            phase = "MANUAL_TELEGRAM_INGEST",
+                                            customFocus = discoveryState.profile.customSearchFocus,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                else -> SearchHistoryAndLogsScreen(
+                                    state = discoveryState,
+                                    onRunFullDiagnostic = {
+                                        discoveryViewModel.runFullHealthDiagnostics()
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -677,7 +769,15 @@ private fun AuthenticatedNovaShell(
                         }
                     }
                     composable(NovaRoutes.ROUTE_PLATFORMS) {
-                        PlatformsScreen(state = discoveryState)
+                        PlatformsScreen(
+                            state = discoveryState,
+                            onUpdateStatus = { platformId, newStatus ->
+                                discoveryViewModel.updatePlatformStatus(platformId, newStatus)
+                            },
+                            onReverifyPlatform = { platform ->
+                                discoveryViewModel.reverifyPlatform(platform)
+                            },
+                        )
                     }
                     composable(NovaRoutes.ROUTE_TASKS) {
                         WorkTasksScreen(
@@ -691,6 +791,9 @@ private fun AuthenticatedNovaShell(
                             onMarkFailed = { task, reason ->
                                 discoveryViewModel.markTaskFailed(task, reason)
                             },
+                            onRetryTask = { task ->
+                                discoveryViewModel.retryFailedTask(task)
+                            },
                         )
                     }
                     composable(NovaRoutes.ROUTE_CICD) {
@@ -699,6 +802,88 @@ private fun AuthenticatedNovaShell(
                             viewModel = cicdViewModel,
                             onShowMessage = showToastMessage,
                         )
+                    }
+                    composable(NovaRoutes.ROUTE_ASSISTANT) {
+                        BackHandler {
+                            navigateTo(NovaRoutes.ROUTE_DISCOVERY)
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PrimaryScrollableTabRow(
+                                selectedTabIndex = assistantSubTab,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                edgePadding = 8.dp,
+                            ) {
+                                Tab(
+                                    selected = assistantSubTab == 0,
+                                    onClick = { assistantSubTab = 0 },
+                                    text = { Text("AI Chat & Voice", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("assistant_tab_chat"),
+                                )
+                                Tab(
+                                    selected = assistantSubTab == 1,
+                                    onClick = { assistantSubTab = 1 },
+                                    text = { Text("Multi-Agent Team", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("assistant_tab_agents"),
+                                )
+                                Tab(
+                                    selected = assistantSubTab == 2,
+                                    onClick = { assistantSubTab = 2 },
+                                    text = { Text("Tools, Keys & Backup", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("assistant_tab_tools"),
+                                )
+                            }
+
+                            when (assistantSubTab) {
+                                0 -> AiChatAndVoiceScreen(
+                                    state = assistantState,
+                                    onSendMessage = { txt, bmp -> assistantViewModel.sendChatMessage(txt, bmp) },
+                                    onResolveApproval = { id, approve -> assistantViewModel.resolveChatApproval(id, approve) },
+                                    onClearThread = { assistantViewModel.clearChatThread() },
+                                    onSelectLanguage = { lang -> assistantViewModel.setAiLanguage(lang) },
+                                    onSpeakText = { txt -> assistantViewModel.speakText(txt) },
+                                    onStopSpeaking = { assistantViewModel.stopSpeaking() },
+                                    onStartVoiceInput = { cb -> assistantViewModel.startVoiceInput(cb) },
+                                    onStopVoiceInput = { assistantViewModel.stopVoiceInput() },
+                                    onSaveMemory = { id, cat, k, v, pin -> assistantViewModel.saveMemory(id, cat, k, v, pin) },
+                                    onToggleMemoryActive = { mem -> assistantViewModel.toggleMemoryActive(mem) },
+                                    onToggleMemoryPinned = { mem -> assistantViewModel.toggleMemoryPinned(mem) },
+                                    onDeleteMemory = { id -> assistantViewModel.deleteMemory(id) },
+                                    onSetAutoSaveMemories = { enabled -> assistantViewModel.setAutoSaveMemories(enabled) },
+                                    onSetTtsAutoSpeak = { enabled -> assistantViewModel.setTtsAutoSpeak(enabled) },
+                                    onOpenCredentialsTab = { assistantSubTab = 2 },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                1 -> AgentsHubScreen(
+                                    state = assistantState,
+                                    onRunGoal = { goal, requireGate -> assistantViewModel.runMultiAgentGoal(goal, requireGate) },
+                                    onResolveTaskApproval = { id, approve -> assistantViewModel.resolveAgentTaskApproval(id, approve) },
+                                    onRetryTask = { id -> assistantViewModel.retryAgentTask(id) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                else -> ToolsCredentialsSettingsScreen(
+                                    state = assistantState,
+                                    onInstallTool = { id -> assistantViewModel.installTool(id) },
+                                    onUninstallTool = { id -> assistantViewModel.uninstallTool(id) },
+                                    onRefreshTools = { assistantViewModel.refreshToolsAndStatuses() },
+                                    onLoadDeviceApps = { assistantViewModel.loadLaunchableApps() },
+                                    onLaunchDeviceApp = { pkg -> assistantViewModel.launchDeviceApp(pkg) },
+                                    onSaveCredentials = { gem, gK, gCx, ytK, ytO, tg, beU, beT ->
+                                        assistantViewModel.saveCredentialField(gem, gK, gCx, ytK, ytO, tg, beU, beT)
+                                    },
+                                    onTestConnection = { sid, gem, gK, gCx, ytK, ytO, tg, gh, beU, beT ->
+                                        assistantViewModel.testLiveConnection(sid, gem, gK, gCx, ytK, ytO, tg, gh, beU, beT)
+                                    },
+                                    onSelectTheme = { mode -> assistantViewModel.setThemeMode(mode) },
+                                    onExportBackupUri = { uri -> assistantViewModel.exportBackupToUri(uri) },
+                                    onSaveInternalSnapshot = { assistantViewModel.saveInternalBackupSnapshot() },
+                                    onImportBackupUri = { uri -> assistantViewModel.importBackupFromUri(uri) },
+                                    onRestoreInternalSnapshot = { assistantViewModel.restoreInternalSnapshot() },
+                                    onSaveUpdateRepoSlug = { slug -> assistantViewModel.setUpdateRepoSlug(slug) },
+                                    onCheckUpdates = { slug -> assistantViewModel.checkForAppUpdates(slug) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
             }

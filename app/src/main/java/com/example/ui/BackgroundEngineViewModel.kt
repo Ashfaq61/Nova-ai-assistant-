@@ -9,7 +9,9 @@ import com.example.background.BackgroundEngineStateStore
 import com.example.background.BackgroundEngineUiState
 import com.example.background.BatteryMonitor
 import com.example.background.ConnectivityMonitor
+import com.example.background.GlobalEngineMode
 import com.example.background.ReliabilityDiagnosticEngine
+import com.example.data.local.ResearchCredentialsStore
 import com.example.data.model.AutonomousTaskItem
 import com.example.data.model.WorkTaskStatus
 import com.example.data.repository.ResearchFirestoreRepository
@@ -30,6 +32,7 @@ class BackgroundEngineViewModel(
     private val repository: ResearchFirestoreRepository,
     private val stateStore: BackgroundEngineStateStore,
     private val currentUserId: String,
+    private val credentialsStore: ResearchCredentialsStore = ResearchCredentialsStore(appContext),
 ) : ViewModel() {
 
     private val networkFlow = ConnectivityMonitor.observeNetwork(appContext)
@@ -43,7 +46,7 @@ class BackgroundEngineViewModel(
         .catch { emit(emptyList()) }
 
     private val diagnosticState = MutableStateFlow<Pair<Boolean, List<com.example.background.ReliabilityScenarioReport>>>(
-        false to emptyList()
+        false to emptyList(),
     )
 
     val uiState: StateFlow<BackgroundEngineUiState> = combine(
@@ -110,7 +113,11 @@ class BackgroundEngineViewModel(
     fun startAll() {
         viewModelScope.launch {
             val cfg = stateStore.getConfig()
-            BackgroundEngineController.startAll(appContext, wifiOnly = cfg.wifiOnlyResearch)
+            BackgroundEngineController.startAll(
+                context = appContext,
+                wifiOnly = cfg.wifiOnlyResearch,
+                intervalHours = cfg.researchIntervalHours,
+            )
             runReliabilityDiagnostics()
         }
     }
@@ -134,15 +141,25 @@ class BackgroundEngineViewModel(
         wifiOnly: Boolean,
         telegramChannels: String,
         backendSchedulerUrl: String,
+        researchIntervalHours: Int = 24,
+        failureNotificationsEnabled: Boolean = true,
     ) {
         viewModelScope.launch {
-            stateStore.saveSettings(wifiOnly, telegramChannels, backendSchedulerUrl)
+            stateStore.saveSettings(
+                wifiOnly = wifiOnly,
+                telegramChannels = telegramChannels,
+                backendSchedulerUrl = backendSchedulerUrl,
+                researchIntervalHours = researchIntervalHours,
+                failureNotificationsEnabled = failureNotificationsEnabled,
+            )
+            credentialsStore.setResearchIntervalHours(researchIntervalHours)
             val cfg = stateStore.getConfig()
-            if (cfg.globalMode == com.example.background.GlobalEngineMode.RUNNING) {
+            if (cfg.globalMode == GlobalEngineMode.RUNNING) {
                 NovaAutonomousWorker.scheduleDailyPipeline(
                     context = appContext,
                     enabled = true,
                     wifiOnly = wifiOnly,
+                    intervalHours = researchIntervalHours,
                 )
             }
             runReliabilityDiagnostics()

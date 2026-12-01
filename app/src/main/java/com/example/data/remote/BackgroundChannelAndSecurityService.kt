@@ -37,49 +37,32 @@ class BackgroundChannelAndSecurityService {
 
     /**
      * Activity #1: Public Telegram channel monitoring via public HTTPS preview (`t.me/s/<handle>`).
-     * Does not require or store private Telegram API tokens or user credentials.
+     * Delegates to TelegramIngestionService for accurate permalink, date, link, media, and failure reporting.
      */
     suspend fun monitorPublicTelegramChannels(
         channelsCsv: String,
-    ): Pair<List<RawWebDiscovery>, List<String>> = withContext(Dispatchers.IO) {
-        val findings = mutableListOf<RawWebDiscovery>()
-        val errors = mutableListOf<String>()
-
+        botToken: String? = null,
+    ): Pair<List<RawWebDiscovery>, List<String>> {
         val handles = channelsCsv.split(",")
-            .map { it.trim().removePrefix("@").removePrefix("https://t.me/s/").removePrefix("https://t.me/") }
-            .filter { it.matches(Regex("^[a-zA-Z0-9_]{4,64}$")) }
+            .map { TelegramIngestionService.normalizeHandleOrId(it) }
+            .filter { it.isNotBlank() }
             .distinct()
-            .take(4)
-
-        handles.forEach { handle ->
-            runCatching {
-                val url = "https://t.me/s/$handle"
-                val html = fetchPublicHttpsText(url)
-                val msgRegex = Regex(
-                    """class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>""",
-                    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-                )
-                val posts = msgRegex.findAll(html)
-                    .map { cleanHtml(it.groupValues[1]).trim() }
-                    .filter { it.length > 20 }
-                    .toList()
-                    .takeLast(4)
-
-                posts.forEachIndexed { idx, postText ->
-                    val extractedUrl = Regex("""https://[^\s<>"']+""").find(postText)?.value ?: url
-                    findings += RawWebDiscovery(
-                        source = "Telegram @$handle",
-                        title = postText.take(90),
-                        url = extractedUrl,
-                        snippet = postText.take(360),
-                        fetchedPageTermsExcerpt = "Public Telegram preview @$handle #${idx + 1}: ${postText.take(500)}",
-                    )
-                }
-            }.onFailure { err ->
-                errors += "Telegram @$handle: ${err.message}"
-            }
+            .take(8)
+        if (handles.isEmpty()) return emptyList<RawWebDiscovery>() to emptyList()
+        val sources = handles.map { handle ->
+            com.example.data.model.TelegramSourceRecord(
+                sourceId = "tg_$handle",
+                channelHandleOrId = handle,
+                displayName = "@$handle",
+                sourceType = if (!botToken.isNullOrBlank() && handle.startsWith("-100")) {
+                    com.example.data.model.TelegramSourceType.BOT_ADMIN.name
+                } else {
+                    com.example.data.model.TelegramSourceType.PUBLIC.name
+                },
+            )
         }
-        findings to errors
+        val outcome = TelegramIngestionService(client = client).syncConfiguredSources(sources, botToken)
+        return outcome.rawDiscoveries to outcome.errors
     }
 
     /**

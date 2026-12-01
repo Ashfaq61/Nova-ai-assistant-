@@ -314,6 +314,7 @@ fun GamingCommandCenterScreen(
                 state = state,
                 games = games,
                 onInstallModule = { moduleId -> viewModel.installMarketplaceModule(moduleId) },
+                onUninstallModule = { moduleId -> viewModel.uninstallMarketplaceModule(moduleId) },
                 modifier = Modifier.weight(1f),
             )
             GamingPage.SESSION_HISTORY -> SessionHistoryPage(

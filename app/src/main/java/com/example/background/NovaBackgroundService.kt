@@ -203,35 +203,36 @@ class NovaBackgroundService : Service() {
     private suspend fun runSingleBackgroundPass(cfg: BackgroundEngineConfig) {
         val fbStatus = FirebaseBootstrap.tryInitAll(applicationContext, null)
         val user = runCatching { FirebaseBootstrap.safeAuthOrNull(applicationContext)?.currentUser }.getOrNull()
-        val isGuest = AuthSessionStore(applicationContext).isGuestMode() || !fbStatus.allReady
-        val useGuestLocalOnly = isGuest || user == null
+        val isGuest = AuthSessionStore(applicationContext).isGuestMode() || !fbStatus.allReady || user == null
         val activeUid = user?.uid ?: AppSessionIdentity.GUEST_UID
 
         val bgService = BackgroundChannelAndSecurityService()
         val gitHubStore = GitHubPreferencesStore(applicationContext)
 
         try {
-            // Activity #12: GitHub Actions build monitoring when configured (works even before user runs discovery)
+            // Activity #12: GitHub Actions build monitoring when configured
             stateStore.updateCurrentActivity("Running (Foreground Service)", "Checking GitHub build status...")
             val ghStatus = bgService.checkGitHubBuildStatus(gitHubStore)
             stateStore.updateGitHubMonitorSummary(ghStatus)
 
-            if (user == null && !isGuest) {
-                stateStore.updateCurrentActivity(
-                    statusLabel = "Waiting for Google Sign-In or Guest Mode",
-                    currentTask = "Sign in or select Guest Mode to run research & task queue",
-                )
-                return
-            }
-
-            val repo = ResearchFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
+            val repo = ResearchFirestoreRepository(applicationContext, forceGuestMode = isGuest)
             val internetService = InternetResearchService()
+            val telegramService = com.example.data.remote.TelegramIngestionService()
             val aiEngine = NovaAiResearchEngine()
+            val extractor = com.example.domain.PlatformExtractionEngine()
+            val verifier = com.example.domain.PlatformVerificationEngine()
+            val credsStore = com.example.data.local.ResearchCredentialsStore(applicationContext)
+
             val orchestrator = AutonomousCycleOrchestrator(
                 context = applicationContext,
                 repository = repo,
                 internetService = internetService,
+                telegramService = telegramService,
                 aiEngine = aiEngine,
+                extractionEngine = extractor,
+                verificationEngine = verifier,
+                credentialsStore = credsStore,
+                bgStateStore = stateStore,
             )
 
             // Recover any task interrupted by crash / process kill
@@ -248,48 +249,59 @@ class NovaBackgroundService : Service() {
                 )
             }
 
-            // Activity #1: Monitor configured public Telegram channels
-            stateStore.updateCurrentActivity("Running (Foreground Service)", "Monitoring public Telegram channels...")
-            val (tgDiscoveries, _) = bgService.monitorPublicTelegramChannels(cfg.telegramChannels)
-            if (tgDiscoveries.isNotEmpty()) {
-                val existingNames = repo.getExistingPlatformsOnce().getOrDefault(emptyList())
-                    .map { it.platformName.lowercase() }.toSet()
-                aiEngine.evaluateDiscoveredSources(tgDiscoveries, "Pakistan", existingNames)
-                    .getOrNull()
-                    ?.forEach { platform ->
-                        repo.saveOrUpdatePlatform(platform)
-                        if (platform.approvalStatus == ApprovalStatus.APPROVED.name && platform.zeroJoiningFee) {
+            // Activity #1: Monitor configured Telegram channels (Public + Bot API)
+            stateStore.updateCurrentActivity("Running (Foreground Service)", "Monitoring Telegram channels...")
+            val tgSources = repo.getTelegramSourcesOnce()
+            val botToken = runCatching { credsStore.getTelegramBotToken() }.getOrNull()
+            val tgOutcome = telegramService.syncConfiguredSources(tgSources, botToken)
+            tgOutcome.updatedSources.forEach { src -> runCatching { repo.saveTelegramSource(src) } }
+            if (tgOutcome.posts.isNotEmpty()) {
+                runCatching { repo.saveTelegramPosts(tgOutcome.posts) }
+                extractor.extractCandidates(tgOutcome.rawDiscoveries, "Pakistan").forEach { cand ->
+                    val verified = verifier.verifyPlatform(cand)
+                    repo.saveOrUpdatePlatformWithResult(verified).onSuccess { (_, isNew) ->
+                        if (isNew && verified.approvalStatus == ApprovalStatus.APPROVED.name && verified.zeroJoiningFee) {
                             DailyResearchNotifier.notifyNewOpportunityDiscovered(
                                 applicationContext,
-                                platform.platformName,
+                                verified.platformName,
                                 "Free verified lead via Telegram monitoring",
                             )
                         }
                     }
+                }
             }
 
-            // Activity #2-4, 7-11: Daily Research, YouTube, Discovery, Opportunity Comparison, Report & AI Self-Improvement
+            // Activity #2-4, 7-11: Configurable interval autonomous discovery
+            val intervalMs = cfg.researchIntervalHours.coerceIn(1, 168) * 3_600_000L
             val lastResearchAgeMs = System.currentTimeMillis() - cfg.lastSuccessfulResearchMs
-            if (cfg.lastSuccessfulResearchMs == 0L || lastResearchAgeMs >= 6 * 60 * 60 * 1000L) {
+            if (cfg.lastSuccessfulResearchMs == 0L || lastResearchAgeMs >= intervalMs) {
                 DailyResearchNotifier.notifyResearching(
                     applicationContext,
-                    "Scanning web, Reddit, GitHub, Hugging Face & YouTube...",
+                    "Scanning web APIs, Telegram, GitHub, Hugging Face & YouTube...",
                 )
                 stateStore.updateCurrentActivity("Running (Foreground Service)", "Autonomous Internet & YouTube Research")
                 updateForegroundNotification(
                     mode = GlobalEngineMode.RUNNING,
                     title = "NOVA is researching earning platforms",
-                    body = "Analyzing free platforms, YouTube transcripts & Urdu summary...",
+                    body = "Analyzing free platforms, Telegram posts, YouTube & Urdu summary...",
                 )
                 orchestrator.executeCycle(
                     cyclePhase = "BACKGROUND_AUTO_CYCLE",
                     customFocus = "",
                     targetRegion = "Pakistan",
                 ).onSuccess { log ->
-                    val nextWindow = System.currentTimeMillis() + 6 * 60 * 60 * 1000L
-                    stateStore.recordSuccessfulResearch(System.currentTimeMillis(), nextWindow)
+                    val now = System.currentTimeMillis()
+                    stateStore.recordSuccessfulResearch(now, now + intervalMs)
                     if (log.availableTasksCount > 0) {
                         DailyResearchNotifier.notifyNewTasksAvailable(applicationContext, log.availableTasksCount.toInt())
+                    }
+                }.onFailure { err ->
+                    if (cfg.failureNotificationsEnabled) {
+                        DailyResearchNotifier.notifyResearchFailed(
+                            applicationContext,
+                            "BACKGROUND_AUTO_CYCLE",
+                            err.message ?: "Background research failure",
+                        )
                     }
                 }
             }
@@ -376,7 +388,7 @@ class NovaBackgroundService : Service() {
             val gamingSettings = GamingSettingsStore(applicationContext).getSettings()
             if (gamingSettings.backgroundOfflineLearningEnabled) {
                 stateStore.updateCurrentActivity("Running (Gaming Lab)", "Running offline self-learning simulation...")
-                val gamingRepo = GamingFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
+                val gamingRepo = GamingFirestoreRepository(applicationContext, forceGuestMode = isGuest)
                 val builtInTarget = GameDiscoveryService().builtInAdapterCatalog().first()
                 val existingMem = gamingRepo.getGameMemoryOnce(builtInTarget.id).getOrNull()
                 val learningOutcome = GameSelfLearningEngine().runControlledOfflineTraining(builtInTarget, existingMem)
@@ -385,7 +397,7 @@ class NovaBackgroundService : Service() {
             }
 
             // Activity #9: Optional Backend Sync + timestamp update
-            if (!useGuestLocalOnly) {
+            if (!isGuest) {
                 val syncSummary = JSONObject().apply {
                     put("platformsTracked", platforms.size)
                     put("tasksTracked", tasks.size)

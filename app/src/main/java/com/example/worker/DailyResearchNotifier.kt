@@ -163,6 +163,17 @@ object DailyResearchNotifier {
         )
     }
 
+    fun notifyResearchFailed(context: Context, phase: String, errorDetails: String) {
+        postEventNotification(
+            context = context,
+            id = EVENT_BASE_NOTIFICATION_ID + 8,
+            title = "Scheduled research failed",
+            body = "$phase: $errorDetails",
+            navTarget = NAV_TARGET_ENGINE,
+            includeControls = true,
+        )
+    }
+
     fun showDailySummary(context: Context, log: ResearchCycleLog) {
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return

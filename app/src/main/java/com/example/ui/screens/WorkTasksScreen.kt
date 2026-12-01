@@ -72,6 +72,7 @@ fun WorkTasksScreen(
     onExecuteAiPrep: (AutonomousTaskItem) -> Unit,
     onCompleteWithReward: (AutonomousTaskItem, Double) -> Unit,
     onMarkFailed: (AutonomousTaskItem, String) -> Unit,
+    onRetryTask: (AutonomousTaskItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(TaskFilter.ALL) }
@@ -219,6 +220,7 @@ fun WorkTasksScreen(
                                     rewardDialogTask = task
                                 },
                                 onMarkFailed = { onMarkFailed(task, "Marked incomplete or expired by user") },
+                                onRetryTask = { onRetryTask(task) },
                             )
                         }
                     }
@@ -281,6 +283,7 @@ private fun WorkTaskCard(
     onPrepareWithAi: () -> Unit,
     onOpenRewardDialog: () -> Unit,
     onMarkFailed: () -> Unit,
+    onRetryTask: () -> Unit,
 ) {
     val mode = TaskExecutionMode.fromRaw(task.executionMode)
     val status = WorkTaskStatus.fromRaw(task.status)
@@ -436,6 +439,17 @@ private fun WorkTaskCard(
                     Spacer(Modifier.width(4.dp))
                     Text("Fail")
                 }
+            }
+        } else if (status == WorkTaskStatus.FAILED) {
+            OutlinedButton(
+                onClick = onRetryTask,
+                enabled = !anyBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("retry_task_${task.id}"),
+            ) {
+                Text("Retry Failed Task")
             }
         }
     }

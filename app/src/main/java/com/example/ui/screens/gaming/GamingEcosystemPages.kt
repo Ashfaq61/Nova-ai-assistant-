@@ -68,6 +68,8 @@ fun RewardGameCenterPage(
         isSkillOrReward && (!pakistanOnly || g.pakistanEligible)
     }
 
+    var auditedGame by remember { mutableStateOf<GameCatalogItem?>(null) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -121,8 +123,11 @@ fun RewardGameCenterPage(
                         }
                     } else {
                         OutlinedButton(
-                            onClick = { onShowMessage("Sandbox adapter verified locally with zero deposit.") },
-                            modifier = Modifier.weight(1f).minimumInteractiveComponentSize(),
+                            onClick = { auditedGame = game },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("audit_policy_${game.id}"),
                         ) {
                             Text("Audit Policy")
                         }
@@ -131,6 +136,37 @@ fun RewardGameCenterPage(
             }
         }
     }
+
+    auditedGame?.let { g ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { auditedGame = null },
+            title = { Text("Policy Audit: ${g.gameName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Category: ${g.category} | Version: ${g.moduleVersion}", style = MaterialTheme.typography.labelMedium)
+                    Text("Pakistan Eligible: ${if (g.pakistanEligible) "Yes" else "Restricted"}", style = MaterialTheme.typography.bodySmall)
+                    Text("Terms & Payout Rules: ${g.rewardConditions}", style = MaterialTheme.typography.bodySmall)
+                    Text("Automation Rule: ${g.automationPermission}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "QA Verification: ${g.qaPassedChecks}/${g.qaTotalChecks} checks (${g.qaStatus}, ${g.compatibilityScore}% compatibility).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onShowMessage("Policy audit reviewed for ${g.gameName} (${g.qaStatus}).")
+                        auditedGame = null
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Text("Done")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -138,6 +174,7 @@ fun GameMarketplacePage(
     state: GamingUiState,
     games: List<GameCatalogItem>,
     onInstallModule: (String) -> Unit,
+    onUninstallModule: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val installedMap = games.associateBy { it.id }
@@ -151,7 +188,7 @@ fun GameMarketplacePage(
             NovaPanelCard {
                 SectionHeader(title = "Verified Adapter Marketplace", icon = Icons.Filled.Extension)
                 Text(
-                    text = "Activates checksum-verified, built-in Nova game adapters and QA profiles. Complies with Google Play Integrity by never downloading or executing unverified external DEX/APK code.",
+                    text = "Activates or uninstalls checksum-verified, built-in Nova game adapters and QA profiles. Complies with Google Play Integrity by never downloading external DEX/APK code.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -172,7 +209,7 @@ fun GameMarketplacePage(
                         Text("v${item.adapterVersion} • ${item.category.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     StatusPill(
-                        label = if (active) "ACTIVE" else "AVAILABLE",
+                        label = if (active) "INSTALLED & WORKING" else "AVAILABLE TO INSTALL",
                         containerColor = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer,
                         contentColor = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                     )
@@ -180,11 +217,29 @@ fun GameMarketplacePage(
                 Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Digest: ${item.sha256Checksum}", style = MaterialTheme.typography.labelSmall)
                 Text("Capabilities: ${item.capabilities.joinToString(" • ")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                Button(
-                    onClick = { onInstallModule(item.moduleId) },
-                    modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize(),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (active) "Re-Verify & Refresh Adapter" else "Activate Verified Adapter")
+                    Button(
+                        onClick = { onInstallModule(item.moduleId) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("activate_game_module_${item.moduleId}"),
+                    ) {
+                        Text(if (active) "Re-Verify Adapter" else "Activate Adapter")
+                    }
+                    if (active) {
+                        OutlinedButton(
+                            onClick = { onUninstallModule(item.moduleId) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("uninstall_game_module_${item.moduleId}"),
+                        ) {
+                            Text("Uninstall")
+                        }
+                    }
                 }
             }
         }

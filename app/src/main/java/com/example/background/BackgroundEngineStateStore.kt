@@ -30,6 +30,8 @@ class BackgroundEngineStateStore(private val context: Context) {
         val NEXT_RESEARCH_MS = longPreferencesKey("next_scheduled_research_ms")
         val GITHUB_MONITOR_SUMMARY = stringPreferencesKey("github_monitor_summary")
         val INTERRUPTED_TASK_IDS = stringPreferencesKey("interrupted_task_ids")
+        val RESEARCH_INTERVAL_HOURS = androidx.datastore.preferences.core.intPreferencesKey("research_interval_hours")
+        val FAILURE_NOTIFICATIONS = booleanPreferencesKey("failure_notifications_enabled")
     }
 
     val configFlow: Flow<BackgroundEngineConfig> = context.backgroundEngineDataStore.data.map { prefs ->
@@ -38,6 +40,8 @@ class BackgroundEngineStateStore(private val context: Context) {
             wifiOnlyResearch = prefs[Keys.WIFI_ONLY] ?: false,
             telegramChannels = prefs[Keys.TELEGRAM_CHANNELS] ?: "remoteworkjobs,freedatalabeling",
             backendSchedulerUrl = prefs[Keys.BACKEND_URL] ?: "",
+            researchIntervalHours = (prefs[Keys.RESEARCH_INTERVAL_HOURS] ?: 24).coerceIn(1, 168),
+            failureNotificationsEnabled = prefs[Keys.FAILURE_NOTIFICATIONS] ?: true,
             serviceStatusLabel = prefs[Keys.SERVICE_STATUS] ?: "Idle (Stopped)",
             currentBackgroundTask = prefs[Keys.CURRENT_TASK] ?: "None",
             lastSuccessfulResearchMs = prefs[Keys.LAST_RESEARCH_MS] ?: 0L,
@@ -98,11 +102,15 @@ class BackgroundEngineStateStore(private val context: Context) {
         wifiOnly: Boolean,
         telegramChannels: String,
         backendSchedulerUrl: String,
+        researchIntervalHours: Int = 24,
+        failureNotificationsEnabled: Boolean = true,
     ) {
         context.backgroundEngineDataStore.edit { prefs ->
             prefs[Keys.WIFI_ONLY] = wifiOnly
             prefs[Keys.TELEGRAM_CHANNELS] = telegramChannels.take(300)
             prefs[Keys.BACKEND_URL] = backendSchedulerUrl.trim().take(300)
+            prefs[Keys.RESEARCH_INTERVAL_HOURS] = researchIntervalHours.coerceIn(1, 168)
+            prefs[Keys.FAILURE_NOTIFICATIONS] = failureNotificationsEnabled
         }
     }
 

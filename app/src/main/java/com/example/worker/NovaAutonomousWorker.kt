@@ -42,11 +42,10 @@ class NovaAutonomousWorker(
         val fbStatus = FirebaseBootstrap.tryInitAll(applicationContext, null)
         val store = BackgroundEngineStateStore(applicationContext)
         val cfg = store.getConfig()
+        val phase = inputData.getString(KEY_CYCLE_PHASE) ?: "MANUAL_RUN_NOW"
 
         if (cfg.globalMode == GlobalEngineMode.PAUSED || cfg.globalMode == GlobalEngineMode.STOPPED) {
-            // Respect explicit global Pause/Stop controls unless triggered manually from UI
-            val phase = inputData.getString(KEY_CYCLE_PHASE) ?: "MANUAL_RUN_NOW"
-            if (phase != "MANUAL_RUN_NOW") {
+            if (phase != "MANUAL_RUN_NOW" && !phase.startsWith("PERIODIC_TEST")) {
                 return Result.success()
             }
         }
@@ -64,15 +63,11 @@ class NovaAutonomousWorker(
         store.updateGitHubMonitorSummary(ghStatus)
 
         val user = runCatching { FirebaseBootstrap.safeAuthOrNull(applicationContext)?.currentUser }.getOrNull()
-        val isGuest = AuthSessionStore(applicationContext).isGuestMode() || !fbStatus.allReady
-        val useGuestLocalOnly = isGuest || user == null
-        if (user == null && !isGuest) return Result.success()
-
+        val isGuest = AuthSessionStore(applicationContext).isGuestMode() || !fbStatus.allReady || user == null
         val activeUid = user?.uid ?: AppSessionIdentity.GUEST_UID
-        val phase = inputData.getString(KEY_CYCLE_PHASE) ?: "MANUAL_RUN_NOW"
         val focus = inputData.getString(KEY_CUSTOM_FOCUS).orEmpty()
 
-        val repository = ResearchFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
+        val repository = ResearchFirestoreRepository(applicationContext, forceGuestMode = isGuest)
         // Recover interrupted tasks before launching cycle
         repository.getExistingTasksOnce().getOrNull()?.filter {
             it.status == WorkTaskStatus.RUNNING.name || it.status == WorkTaskStatus.SUSPENDED.name
@@ -88,6 +83,7 @@ class NovaAutonomousWorker(
         val orchestrator = AutonomousCycleOrchestrator(
             context = applicationContext,
             repository = repository,
+            bgStateStore = store,
         )
 
         store.updateCurrentActivity("Running (WorkManager)", "Executing $phase...")
@@ -99,7 +95,7 @@ class NovaAutonomousWorker(
             onSuccess = { log ->
                 val gamingSettings = GamingSettingsStore(applicationContext).getSettings()
                 if (gamingSettings.backgroundOfflineLearningEnabled) {
-                    val gamingRepo = GamingFirestoreRepository(applicationContext, forceGuestMode = useGuestLocalOnly)
+                    val gamingRepo = GamingFirestoreRepository(applicationContext, forceGuestMode = isGuest)
                     val target = GameDiscoveryService().builtInAdapterCatalog().first()
                     val existingMem = gamingRepo.getGameMemoryOnce(target.id).getOrNull()
                     val outcome = GameSelfLearningEngine().runControlledOfflineTraining(target, existingMem)
@@ -107,24 +103,41 @@ class NovaAutonomousWorker(
                     gamingRepo.recordGameSession(outcome.trainingSession)
                 }
                 val now = System.currentTimeMillis()
-                store.recordSuccessfulResearch(now, now + 6 * 60 * 60 * 1000L)
-                if (!useGuestLocalOnly) {
+                val intervalMs = cfg.researchIntervalHours.coerceIn(1, 168) * 3_600_000L
+                store.recordSuccessfulResearch(now, now + intervalMs)
+                if (!isGuest) {
                     bgService.syncWithOptionalBackend(
                         cfg.backendSchedulerUrl,
                         activeUid,
                         JSONObject().apply {
                             put("phase", phase)
                             put("freePlatforms", log.freePlatformsCount)
+                            put("telegramPosts", log.telegramPostsProcessed)
                             put("github", ghStatus)
                         },
+                    )
+                }
+                if (log.errorNotes.isNotBlank() && log.newPlatformsCount == 0L && log.searchJobsCompleted == 0L && cfg.failureNotificationsEnabled) {
+                    DailyResearchNotifier.notifyResearchFailed(
+                        applicationContext,
+                        phase,
+                        log.errorNotes.take(180),
                     )
                 }
                 store.updateCurrentActivity("Running (Scheduled)", "Last run: $phase complete")
                 Result.success()
             },
             onFailure = { err ->
-                store.updateCurrentActivity("Retry Queued", err.message ?: "Worker error")
-                if (runAttemptCount < 3) Result.retry() else Result.failure()
+                val errMsg = err.message ?: "Worker error"
+                store.updateCurrentActivity("Retry Queued", errMsg)
+                if (runAttemptCount >= 3) {
+                    if (cfg.failureNotificationsEnabled) {
+                        DailyResearchNotifier.notifyResearchFailed(applicationContext, phase, errMsg)
+                    }
+                    Result.failure()
+                } else {
+                    Result.retry()
+                }
             },
         )
     }
@@ -132,11 +145,13 @@ class NovaAutonomousWorker(
     companion object {
         const val KEY_CYCLE_PHASE = "cycle_phase"
         const val KEY_CUSTOM_FOCUS = "custom_focus"
+        const val PERIODIC_INTERVAL_WORK_NAME = "nova_interval_research"
 
         fun scheduleDailyPipeline(
             context: Context,
             enabled: Boolean,
             wifiOnly: Boolean = false,
+            intervalHours: Int = 24,
         ) {
             val workManager = WorkManager.getInstance(context)
             val scheduledPhases = DefaultDailySchedule.filter { it.hour24 in listOf(6, 7, 8, 9, 21) }
@@ -146,6 +161,7 @@ class NovaAutonomousWorker(
                     workManager.cancelUniqueWork("nova_daily_${slot.phaseId}")
                 }
                 workManager.cancelUniqueWork("nova_recovery_heartbeat")
+                workManager.cancelUniqueWork(PERIODIC_INTERVAL_WORK_NAME)
                 return
             }
 
@@ -176,7 +192,21 @@ class NovaAutonomousWorker(
                 )
             }
 
-            // Periodic task-queue recovery & sync watchdog (every 2 hours within Android WorkManager limits)
+            val safeInterval = intervalHours.coerceIn(1, 168).toLong()
+            val intervalRequest = PeriodicWorkRequestBuilder<NovaAutonomousWorker>(safeInterval, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
+                .addTag(ReliabilityDiagnosticEngine.NOVA_WORK_TAG)
+                .setInputData(Data.Builder().putString(KEY_CYCLE_PHASE, "BACKGROUND_AUTO_CYCLE").build())
+                .build()
+
+            workManager.enqueueUniquePeriodicWork(
+                PERIODIC_INTERVAL_WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                intervalRequest,
+            )
+
+            // Periodic task-queue recovery & sync watchdog (every 2 hours)
             val heartbeatRequest = PeriodicWorkRequestBuilder<NovaAutonomousWorker>(2, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
@@ -207,7 +237,7 @@ class NovaAutonomousWorker(
                     Data.Builder()
                         .putString(KEY_CYCLE_PHASE, "MANUAL_RUN_NOW")
                         .putString(KEY_CUSTOM_FOCUS, customFocus)
-                        .build()
+                        .build(),
                 )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(

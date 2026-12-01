@@ -36,7 +36,7 @@ class GamingViewModel(
     private val repository: GamingFirestoreRepository,
     private val settingsStore: GamingSettingsStore,
     private val discoveryService: GameDiscoveryService = GameDiscoveryService(),
-    private val visionEngine: GameVisionEngine = GameVisionEngine(),
+    private val visionEngine: GameVisionEngine = GameVisionEngine(appContext),
     private val gameplayAgent: AutonomousGameplayAgent = AutonomousGameplayAgent(),
     private val selfLearningEngine: GameSelfLearningEngine = GameSelfLearningEngine(),
     private val marketplaceAndQa: GameMarketplaceAndQaEngine = GameMarketplaceAndQaEngine(),
@@ -437,6 +437,18 @@ class GamingViewModel(
                         statusMessage = "Activated verified module ${listing.gameName} v${listing.adapterVersion} (SHA verified).",
                     )
                 }
+            }
+        }
+    }
+
+    fun uninstallMarketplaceModule(moduleId: String) {
+        val listing = _uiState.value.marketplaceListings.firstOrNull { it.moduleId == moduleId } ?: return
+        viewModelScope.launch {
+            val target = findGameById(moduleId) ?: return@launch
+            val deactivated = target.copy(marketplaceInstalled = false)
+            repository.saveOrUpdateGame(deactivated)
+            _uiState.update {
+                it.copy(statusMessage = "Uninstalled/deactivated adapter ${listing.gameName}.")
             }
         }
     }

@@ -47,6 +47,8 @@ data class BackgroundEngineConfig(
     val wifiOnlyResearch: Boolean = false,
     val telegramChannels: String = "remoteworkjobs,freedatalabeling",
     val backendSchedulerUrl: String = "",
+    val researchIntervalHours: Int = 24,
+    val failureNotificationsEnabled: Boolean = true,
     val serviceStatusLabel: String = "Idle (Stopped)",
     val currentBackgroundTask: String = "None",
     val lastSuccessfulResearchMs: Long = 0L,

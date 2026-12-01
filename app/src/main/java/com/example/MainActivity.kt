@@ -6,14 +6,20 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkManager
 import com.example.background.BackgroundEngineController
 import com.example.background.BackgroundEngineStateStore
 import com.example.background.ReliabilityDiagnosticEngine
 import com.example.crash.CrashReporter
+import com.example.data.local.AppPreferencesStore
+import com.example.data.local.AppThemeMode
+import com.example.data.local.AppUserPreferences
 import com.example.data.local.FirebaseBootstrap
 import com.example.data.local.FirebaseBootstrapStatus
 import com.example.ui.NovaEarningApp
@@ -94,7 +100,14 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            NovaEarningTheme {
+            val prefsStore = remember { AppPreferencesStore(applicationContext) }
+            val userPrefs by prefsStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = AppUserPreferences())
+            val useDarkTheme = when (userPrefs.themeMode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            NovaEarningTheme(darkTheme = useDarkTheme) {
                 NovaEarningApp(
                     requestedNavTarget = navTargetState,
                     onNavTargetHandled = { navTargetState = null },
