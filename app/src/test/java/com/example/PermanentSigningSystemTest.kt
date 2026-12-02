@@ -70,6 +70,63 @@ class PermanentSigningSystemTest {
     }
 
     @Test
+    fun workflowYamlBlockScalarsAndHeredocsAreProperlyIndented() {
+        val root = repoRoot()
+        val workflowFiles = File(root, ".github/workflows").listFiles { f -> f.extension == "yml" || f.extension == "yaml" }.orEmpty()
+        assertTrue(workflowFiles.isNotEmpty())
+        val runBlockRegex = Regex("""^(\s*)run:\s*\|[-+]?\s*$""")
+        val heredocStartRegex = Regex("""<<'?([A-Za-z0-9_]+)'?\s*$""")
+
+        workflowFiles.forEach { wf ->
+            val lines = wf.readLines()
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i]
+                assertFalse("${wf.name}:${i + 1} must not contain tabs", line.contains('\t'))
+                val m = runBlockRegex.matchEntire(line)
+                if (m != null) {
+                    val parentIndent = m.groupValues[1].length
+                    var blockIndent: Int? = null
+                    val extracted = mutableListOf<String>()
+                    var j = i + 1
+                    while (j < lines.size) {
+                        val raw = lines[j]
+                        if (raw.isBlank()) {
+                            extracted += ""
+                            j++
+                            continue
+                        }
+                        val curIndent = raw.indexOfFirst { it != ' ' }.let { if (it == -1) raw.length else it }
+                        if (curIndent <= parentIndent) break
+                        if (blockIndent == null) blockIndent = curIndent
+                        assertTrue(
+                            "${wf.name}:${j + 1} line indented ($curIndent) less than block indent ($blockIndent): $raw",
+                            curIndent >= blockIndent,
+                        )
+                        extracted += raw.drop(blockIndent)
+                        j++
+                    }
+                    // Verify any heredoc inside the block has a matching delimiter at column 0 after stripping blockIndent
+                    extracted.forEachIndexed { idx, s ->
+                        val hm = heredocStartRegex.find(s)
+                        if (hm != null) {
+                            val delim = hm.groupValues[1]
+                            val hasClosingDelim = extracted.drop(idx + 1).any { it == delim }
+                            assertTrue(
+                                "${wf.name}: missing column-0 closing heredoc delimiter '$delim' inside YAML run block",
+                                hasClosingDelim,
+                            )
+                        }
+                    }
+                    i = j
+                } else {
+                    i++
+                }
+            }
+        }
+    }
+
+    @Test
     fun buildFailureAnalyzerDiagnosesCertificateMismatchAndMissingSecrets() {
         val log = """
             ERROR: Release SHA-256 mismatch! Expected=AA:BB, Actual=CC:DD

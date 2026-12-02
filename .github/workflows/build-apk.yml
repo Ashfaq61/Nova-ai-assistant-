@@ -253,28 +253,28 @@ jobs:
 
           # Find highest previous non-draft release versionCode and download its APK asset
           PREV_INFO=$(python3 - "$RELEASES_JSON" <<'PY'
-import json, re, sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    releases = json.load(f)
-best_code = 0
-best_url = ""
-for rel in releases:
-    if rel.get("draft") or rel.get("prerelease"):
-        continue
-    tag = rel.get("tag_name", "")
-    m = re.search(r'-b(\d+)$', tag)
-    code = int(m.group(1)) if m else 0
-    apk_url = ""
-    for a in rel.get("assets", []):
-        if a.get("name", "").endswith(".apk"):
-            apk_url = a.get("browser_download_url", "")
-            break
-    if code >= best_code and apk_url:
-        best_code = code
-        best_url = apk_url
-print(f"{best_code}|{best_url}")
-PY
-)
+          import json, re, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              releases = json.load(f)
+          best_code = 0
+          best_url = ""
+          for rel in releases:
+              if rel.get("draft") or rel.get("prerelease"):
+                  continue
+              tag = rel.get("tag_name", "")
+              m = re.search(r'-b(\d+)$', tag)
+              code = int(m.group(1)) if m else 0
+              apk_url = ""
+              for a in rel.get("assets", []):
+                  if a.get("name", "").endswith(".apk"):
+                      apk_url = a.get("browser_download_url", "")
+                      break
+              if code >= best_code and apk_url:
+                  best_code = code
+                  best_url = apk_url
+          print(f"{best_code}|{best_url}")
+          PY
+          )
           PREV_RELEASE_CODE="${PREV_INFO%%|*}"
           PREV_APK_URL="${PREV_INFO#*|}"
           PREV_RELEASE_CODE="${PREV_RELEASE_CODE:-0}"
