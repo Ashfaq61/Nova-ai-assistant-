@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -5,16 +7,36 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+val versionLedgerFile = rootProject.file("version.properties")
+val versionLedger = Properties().apply {
+  if (versionLedgerFile.exists()) {
+    versionLedgerFile.inputStream().use { load(it) }
+  }
+}
+val lockedApplicationId = "com.aistudio.novaearning.k7x9m2"
+val minLockedVersionCode = (versionLedger.getProperty("MIN_LOCKED_VERSION_CODE") ?: "2").toInt()
+val resolvedVersionCode = (providers.gradleProperty("novaVersionCode").orNull
+  ?: System.getenv("NOVA_VERSION_CODE")
+  ?: versionLedger.getProperty("VERSION_CODE")
+  ?: "3").toInt()
+if (resolvedVersionCode < minLockedVersionCode) {
+  throw GradleException("Version rollback blocked: versionCode ($resolvedVersionCode) < MIN_LOCKED_VERSION_CODE ($minLockedVersionCode)")
+}
+val resolvedVersionName = providers.gradleProperty("novaVersionName").orNull
+  ?: System.getenv("NOVA_VERSION_NAME")
+  ?: versionLedger.getProperty("VERSION_NAME")
+  ?: "4.0.0"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.novaearning.k7x9m2"
+    applicationId = lockedApplicationId
     minSdk = 24
     targetSdk = 35
-    versionCode = 2
-    versionName = "1.0.1"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

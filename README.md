@@ -55,45 +55,47 @@ git push -u origin main
 
 ---
 
-## 3. GitHub Actions Automatic APK Builder
+## 3. GitHub Actions Permanent Release Builder
 
 The workflow at `.github/workflows/build-apk.yml` runs automatically on every `push` to `main` and via manual `workflow_dispatch`:
-1. Sets up **JDK 21**, **Android SDK**, and **Gradle 9.3.1** with dependency caching.
-2. Validates the Gradle project (`tasks --no-daemon`).
-3. Runs unit & Robolectric tests (`testDebugUnitTest`).
-4. Builds `app/build/outputs/apk/debug/app-debug.apk`.
-5. Verifies the APK exists, computes its SHA-256 checksum and size, and uploads the `nova-earning-ai-debug-apk` artifact.
-6. Writes a Markdown build summary with version metadata and artifact details.
+1. Sets up **JDK 21**, **Android SDK**, and **Gradle 9.3.1**.
+2. Runs unit & Robolectric tests (`testDebugUnitTest`) and verifies `app-debug.apk` against the pinned debug certificate.
+3. Requires permanent release secrets (never generates ephemeral production keys), atomically bumps monotonic `versionCode` in `version.properties`, and builds BOTH `assembleRelease` and `bundleRelease`.
+4. Runs `scripts/verify-apk-signature.sh` and `scripts/verify-aab-signature.sh` to enforce `com.aistudio.novaearning.k7x9m2`, non-debug signing, SHA-1/SHA-256 fingerprint pins, and previous release APK compatibility.
+5. Uploads signed `.apk` + `.aab` artifacts and publishes a GitHub Release only if all checks pass.
 
 ---
 
-## 4. Release Signing & Automated GitHub Releases
+## 4. Permanent Release Signing & GitHub Secrets
 
-To enable signed Release APKs and automatic versioned GitHub Releases using a consistent signing certificate across updates:
+To lock one permanent signing certificate across all future updates (installable directly without uninstalling):
 
-1. Generate a permanent upload keystore once (never regenerate per release):
+1. Generate your ONE permanent production keystore once (never regenerate):
 ```bash
 keytool -genkeypair -v -keystore my-upload-key.jks \
   -alias upload -keyalg RSA -keysize 2048 -validity 10000
 ```
-2. Base64-encode the keystore:
+2. Extract its permanent SHA-1 & SHA-256 fingerprints:
+```bash
+keytool -list -v -keystore my-upload-key.jks -alias upload
+```
+3. Base64-encode the keystore:
 ```bash
 base64 -w 0 my-upload-key.jks
 ```
-3. Add the following **Repository Secrets** in GitHub (`Settings -> Secrets and variables -> Actions`):
-   - `SIGNING_KEYSTORE_BASE64`: Base64 string of `my-upload-key.jks`
-   - `STORE_PASSWORD`: Keystore password
-   - `KEY_PASSWORD`: Key password for the `upload` alias
-4. Increment `versionCode` and `versionName` in `app/build.gradle.kts` before each release push.
-5. Verify any downloaded release APK signature locally:
-```bash
-apksigner verify --verbose --print-certs app-release.apk
-```
+4. Add the following **Repository Secrets** in GitHub (`Settings -> Secrets and variables -> Actions`):
+   - `KEYSTORE_BASE64`: Base64 string of your permanent `.jks` keystore
+   - `KEYSTORE_PASSWORD`: Keystore password
+   - `KEY_ALIAS`: Key alias inside the keystore (e.g. `upload`)
+   - `KEY_PASSWORD`: Private key password
+   - Optional pin locks: `EXPECTED_RELEASE_SHA1`, `EXPECTED_RELEASE_SHA256` (also configurable in `signing-identity.properties`)
+5. **Existing Debug-App Migration Note:** If your device currently has a debug-signed APK installed (`CN=Android Debug`, SHA-1 `40:02:F6:...`), installing the first permanently-signed release APK requires a one-time clean uninstall after exporting your Backup JSON in **Settings**. All future release updates with the permanent certificate will install directly over it without uninstalling.
 
 ---
 
 ## 5. Security Safeguards
 
-- API keys, GitHub tokens, and keystore passwords are **never** hardcoded or committed to source control.
+- API keys, GitHub tokens, and keystore passwords are **never** hardcoded, printed in logs, or committed to source control.
 - The in-app GitHub token is encrypted at rest using **Android Keystore (AES-256-GCM)** and stored via Jetpack DataStore.
-- Failed or unverified builds never publish a GitHub Release.
+- Failed tests, unsigned APKs, version rollbacks, or mismatched SHA-1/SHA-256 certificates fail the CI workflow immediately.
+

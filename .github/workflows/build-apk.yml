@@ -1,21 +1,29 @@
-name: NOVA EARNING AI - Android APK Builder
+name: NOVA EARNING AI - Permanent Signed Release Builder
 
 on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Build type to run (debug or release)'
+        description: 'Build scope (release or debug)'
         required: true
-        default: 'debug'
+        default: 'release'
         type: choice
         options:
-          - debug
           - release
+          - debug
+      auto_bump_version:
+        description: 'Automatically increment monotonic versionCode on release'
+        required: false
+        default: true
+        type: boolean
       publish_release:
-        description: 'Create GitHub Release with direct APK download'
+        description: 'Publish GitHub Release with signed APK & AAB'
         required: false
         default: true
         type: boolean
@@ -25,8 +33,8 @@ permissions:
   actions: read
 
 jobs:
-  build-debug-apk:
-    name: Build & Verify Debug APK
+  verify-debug-and-tests:
+    name: Unit Tests & Debug Verification
     runs-on: ubuntu-latest
 
     steps:
@@ -46,25 +54,20 @@ jobs:
           log-accepted-android-sdk-licenses: false
           packages: ''
 
-      - name: Install Android SDK packages & verify environment
+      - name: Install Android SDK packages
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
+            echo "::error::ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
             exit 1
           fi
-          echo "ANDROID_HOME=$SDK_ROOT"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
           yes | sdkmanager --licenses > /dev/null || true
-          SDK_PACKAGES=(
-            "platform-tools"
-            "platforms;android-35"
-            "platforms;android-36"
-            "platforms;android-36.1"
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
             "build-tools;36.0.0"
-          )
-          sdkmanager "${SDK_PACKAGES[@]}"
-          sdkmanager --list_installed
 
       - name: Set up Gradle & caching
         uses: gradle/actions/setup-gradle@v4
@@ -72,55 +75,38 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
-      - name: Create debug keystore
+      - name: Decode pinned debug.keystore (no ephemeral keygen)
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-            echo "Stable debug.keystore decoded from repository secret."
-          elif [ -f "debug.keystore" ] && keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
-            echo "Using existing repository debug.keystore with stable signature."
           elif [ -f "debug.keystore.base64" ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
-            echo "Decoded stable debug.keystore from repository debug.keystore.base64."
-          else
-            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            echo "::warning::Temporary keystore use hua. Har build ki SHA-1 badlegi, Google Sign-In kaam nahi karega, aur update install ke liye purani app uninstall karni parhegi."
-          fi
-          if [ ! -s "debug.keystore" ]; then
-            echo "::error::debug.keystore is empty or missing."
+          elif [ ! -f "debug.keystore" ]; then
+            echo "::error::No stable debug.keystore or DEBUG_KEYSTORE_BASE64 found. Refusing to generate ephemeral keystore."
             exit 1
           fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
-            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and storePassword/keyPassword are 'android'."
+            echo "::error::debug.keystore validation failed."
             exit 1
           }
-          echo "Verified stable debug.keystore with alias 'androiddebugkey'."
 
-      - name: Restore optional Google Services config from secret
+      - name: Restore optional Google Services config
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-            echo "Decoded app/google-services.json from repository secret."
-          else
-            echo "GOOGLE_SERVICES_JSON_BASE64 not set; skipping google-services plugin (Guest/Offline mode enabled)."
           fi
 
-      - name: Grant execute permission for gradlew if present
+      - name: Run unit & Robolectric tests
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-          fi
-
-      - name: Validate Gradle configuration
-        run: |
+          chmod +x ./gradlew 2>/dev/null || true
           if [ -x "./gradlew" ]; then
-            ./gradlew tasks --no-daemon
+            ./gradlew testDebugUnitTest --no-daemon
           else
-            gradle tasks --no-daemon
+            gradle testDebugUnitTest --no-daemon
           fi
 
       - name: Build Debug APK
@@ -131,36 +117,10 @@ jobs:
             gradle assembleDebug --no-daemon
           fi
 
-      - name: Verify Debug APK & extract metadata
-        id: apk_meta
+      - name: Verify Debug APK signature against pinned debug certificate
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "::error::Expected APK not found at $APK_PATH"
-            exit 1
-          fi
-
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
-          fi
-
-          APK_BYTES=$(stat -c%s "$APK_PATH")
-          APK_MB=$(awk "BEGIN {printf \"%.2f MB\", $APK_BYTES/1048576}")
-          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION_CODE=$(grep -E "versionCode\s*=" app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
-          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-          echo "apk_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
-          echo "apk_mb=$APK_MB" >> "$GITHUB_OUTPUT"
-          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
-
-          echo "Verified $APK_PATH ($APK_MB, SHA-256: $APK_SHA256)"
+          chmod +x scripts/verify-apk-signature.sh
+          bash scripts/verify-apk-signature.sh app/build/outputs/apk/debug/app-debug.apk debug
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -168,42 +128,9 @@ jobs:
           name: nova-earning-ai-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
 
-      - name: Publish Debug APK as GitHub Release asset
-        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: debug-v${{ steps.apk_meta.outputs.version_name }}-b${{ steps.apk_meta.outputs.version_code }}
-          name: NOVA EARNING AI v${{ steps.apk_meta.outputs.version_name }} Debug (Build ${{ steps.apk_meta.outputs.version_code }})
-          files: app/build/outputs/apk/debug/app-debug.apk
-          body: |
-            ## NOVA EARNING AI — Debug APK
-            - **Direct APK:** `app-debug.apk`
-            - **Version:** `${{ steps.apk_meta.outputs.version_name }}` (code `${{ steps.apk_meta.outputs.version_code }}`)
-            - **Build Date:** `${{ steps.apk_meta.outputs.build_date }}`
-            - **Commit:** `${{ github.sha }}`
-            - **APK Size:** `${{ steps.apk_meta.outputs.apk_mb }}`
-            - **SHA-256:** `${{ steps.apk_meta.outputs.apk_sha256 }}`
-          draft: false
-          prerelease: true
-
-      - name: Write Debug Build Summary
-        if: always()
-        run: |
-          echo "## NOVA EARNING AI — Debug APK Build Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| :--- | :--- |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **Status** | ${{ job.status }} |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **Branch / Commit** | \`${{ github.ref_name }}\` @ \`${{ github.sha }}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **Version** | \`${{ steps.apk_meta.outputs.version_name }}\` (code \`${{ steps.apk_meta.outputs.version_code }}\`) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **APK Path** | \`app/build/outputs/apk/debug/app-debug.apk\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **APK Size** | ${{ steps.apk_meta.outputs.apk_mb }} (${{ steps.apk_meta.outputs.apk_bytes }} bytes) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **SHA-256** | \`${{ steps.apk_meta.outputs.apk_sha256 }}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **Build Date** | ${{ steps.apk_meta.outputs.build_date }} |" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Cleanup temporary secrets
+      - name: Cleanup temporary files
         if: always()
         run: |
           rm -f app/google-services.json
@@ -211,76 +138,96 @@ jobs:
             base64 --decode debug.keystore.base64 > debug.keystore
           fi
 
-    outputs:
-      version_name: ${{ steps.apk_meta.outputs.version_name }}
-      version_code: ${{ steps.apk_meta.outputs.version_code }}
-
-  build-and-release-signed-apk:
-    name: Build Signed Release APK & Publish Release
-    needs: build-debug-apk
+  build-signed-release:
+    name: Build, Verify & Release Permanently Signed APK + AAB
+    needs: verify-debug-and-tests
     runs-on: ubuntu-latest
-    if: ${{ success() && (github.event_name == 'push' || inputs.build_type == 'release') }}
+    if: ${{ success() && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.build_type == 'release') }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with write history
         uses: actions/checkout@v4
 
-      - name: Check signing secrets availability
-        id: check_secrets
+      - name: Validate permanent release signing secrets (fail fast — never generate keys)
+        id: resolve_secrets
         env:
-          HAS_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KS: ${{ secrets.KEYSTORE_BASE64 != '' || secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+          HAS_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD != '' || secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not configured yet. Skipping signed release build (never generating unsigned release APK)."
+          if [ "$HAS_KS" != "true" ]; then
+            echo "::error::Missing permanent GitHub Secret KEYSTORE_BASE64. Never generate ephemeral keys."
+            exit 1
           fi
+          if [ "$HAS_KS_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
+            echo "::error::Missing required signing secret(s): KEYSTORE_PASSWORD, KEY_ALIAS, and/or KEY_PASSWORD."
+            exit 1
+          fi
+          echo "Signing secret pre-flight passed (credentials masked)."
 
       - name: Set up JDK 21
-        if: steps.check_secrets.outputs.ready == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Android SDK
-        if: steps.check_secrets.outputs.ready == 'true'
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
           packages: ''
 
-      - name: Install Android SDK packages & verify environment
-        if: steps.check_secrets.outputs.ready == 'true'
+      - name: Install Android SDK packages
         run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
-            exit 1
-          fi
           yes | sdkmanager --licenses > /dev/null || true
-          SDK_PACKAGES=(
-            "platform-tools"
-            "platforms;android-35"
-            "platforms;android-36"
-            "platforms;android-36.1"
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
             "build-tools;36.0.0"
-          )
-          sdkmanager "${SDK_PACKAGES[@]}"
 
       - name: Set up Gradle & caching
-        if: steps.check_secrets.outputs.ready == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
           cache-read-only: false
 
-      - name: Restore optional Google Services config from secret
-        if: steps.check_secrets.outputs.ready == 'true'
+      - name: Decode permanent release keystore securely (zero secret logging)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set +x
+          RAW_B64="${KEYSTORE_BASE64:-$SIGNING_KEYSTORE_BASE64}"
+          KS_PASS="${KEYSTORE_PASSWORD:-$STORE_PASSWORD}"
+          ALIAS_NAME="${KEY_ALIAS}"
+          KS_OUT="${{ runner.temp }}/permanent-release.jks"
+          printf '%s' "$RAW_B64" | tr -d '[:space:]' | base64 --decode > "$KS_OUT"
+          if [ ! -s "$KS_OUT" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+          keytool -list -keystore "$KS_OUT" -storepass "$KS_PASS" -alias "$ALIAS_NAME" >/dev/null 2>&1 || {
+            echo "::error::Keystore authentication or alias validation failed. Check KEYSTORE_PASSWORD and KEY_ALIAS."
+            exit 1
+          }
+          if [ "$ALIAS_NAME" != "upload" ]; then
+            # Preserve exact same private key & X.509 cert in temporary CI copy so untouched Gradle release signingConfig ('upload') signs seamlessly
+            keytool -changealias -keystore "$KS_OUT" -storepass "$KS_PASS" -alias "$ALIAS_NAME" -destalias "upload" -keypass "$KEY_PASSWORD" >/dev/null 2>&1 || {
+              echo "::error::Unable to map KEY_ALIAS to Gradle release alias 'upload' in temporary runner copy."
+              exit 1
+            }
+          fi
+          echo "Permanent release keystore decoded and authenticated into runner.temp."
+
+      - name: Restore optional Google Services config
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
@@ -288,72 +235,112 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
           fi
 
-      - name: Create debug keystore
-        if: steps.check_secrets.outputs.ready == 'true'
+      - name: Fetch previous published release APK & enforce monotonic versionCode
+        id: version_meta
         env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DO_BUMP: ${{ github.event_name == 'push' || inputs.auto_bump_version == true }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          elif [ -f "debug.keystore" ] && keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
-            echo "Using existing repository debug.keystore with stable signature."
-          elif [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          else
-            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          chmod +x scripts/bump-version.sh scripts/verify-apk-signature.sh scripts/verify-aab-signature.sh
+          PREV_RELEASE_CODE=0
+          PREV_APK_PATH="${{ runner.temp }}/previous-release.apk"
+          RELEASES_JSON="${{ runner.temp }}/releases.json"
+          curl -sSfL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases?per_page=10" \
+            -o "$RELEASES_JSON" || echo "[]" > "$RELEASES_JSON"
+
+          # Find highest previous non-draft release versionCode and download its APK asset
+          PREV_INFO=$(python3 - "$RELEASES_JSON" <<'PY'
+import json, re, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    releases = json.load(f)
+best_code = 0
+best_url = ""
+for rel in releases:
+    if rel.get("draft") or rel.get("prerelease"):
+        continue
+    tag = rel.get("tag_name", "")
+    m = re.search(r'-b(\d+)$', tag)
+    code = int(m.group(1)) if m else 0
+    apk_url = ""
+    for a in rel.get("assets", []):
+        if a.get("name", "").endswith(".apk"):
+            apk_url = a.get("browser_download_url", "")
+            break
+    if code >= best_code and apk_url:
+        best_code = code
+        best_url = apk_url
+print(f"{best_code}|{best_url}")
+PY
+)
+          PREV_RELEASE_CODE="${PREV_INFO%%|*}"
+          PREV_APK_URL="${PREV_INFO#*|}"
+          PREV_RELEASE_CODE="${PREV_RELEASE_CODE:-0}"
+
+          if [ -n "$PREV_APK_URL" ]; then
+            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" "$PREV_APK_URL" -o "$PREV_APK_PATH" || rm -f "$PREV_APK_PATH"
           fi
 
-      - name: Decode encrypted release keystore
-        if: steps.check_secrets.outputs.ready == 'true'
-        env:
-          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
-        run: |
-          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release-upload.jks"
+          if [ "$DO_BUMP" = "true" ]; then
+            bash scripts/bump-version.sh --mode increment --prev-code "$PREV_RELEASE_CODE"
+          else
+            bash scripts/bump-version.sh --mode validate --prev-code "$PREV_RELEASE_CODE"
+          fi
 
-      - name: Build Signed Release APK
-        if: steps.check_secrets.outputs.ready == 'true'
+          NEW_CODE=$(grep -E "^VERSION_CODE=" version.properties | cut -d'=' -f2- | tr -d '\r')
+          NEW_NAME=$(grep -E "^VERSION_NAME=" version.properties | cut -d'=' -f2- | tr -d '\r')
+          echo "version_code=$NEW_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$NEW_NAME" >> "$GITHUB_OUTPUT"
+          echo "prev_apk_path=$PREV_APK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Signed Release APK (assembleRelease) and AAB (bundleRelease)
         env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release-upload.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/permanent-release.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          NOVA_VERSION_CODE: ${{ steps.version_meta.outputs.version_code }}
+          NOVA_VERSION_NAME: ${{ steps.version_meta.outputs.version_name }}
         run: |
+          set +x
+          chmod +x ./gradlew 2>/dev/null || true
           if [ -x "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease bundleRelease --no-daemon
           else
-            gradle assembleRelease --no-daemon
+            gradle assembleRelease bundleRelease --no-daemon
           fi
 
-      - name: Verify Release APK signing certificate
-        if: steps.check_secrets.outputs.ready == 'true'
-        id: release_meta
+      - name: Verify APK signature, certificate pins & previous release compatibility
+        id: sig_verify
+        env:
+          EXPECTED_RELEASE_SHA1: ${{ secrets.EXPECTED_RELEASE_SHA1 || vars.EXPECTED_RELEASE_SHA1 }}
+          EXPECTED_RELEASE_SHA256: ${{ secrets.EXPECTED_RELEASE_SHA256 || vars.EXPECTED_RELEASE_SHA256 }}
         run: |
-          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$RELEASE_APK" ]; then
-            echo "ERROR: Expected signed APK not found at $RELEASE_APK"
-            exit 1
+          bash scripts/verify-apk-signature.sh \
+            app/build/outputs/apk/release/app-release.apk \
+            release \
+            "${{ steps.version_meta.outputs.prev_apk_path }}"
+
+      - name: Verify AAB signature matches identical permanent certificate
+        run: |
+          bash scripts/verify-aab-signature.sh \
+            app/build/outputs/bundle/release/app-release.aab \
+            "${{ steps.sig_verify.outputs.cert_sha1 }}" \
+            "${{ steps.sig_verify.outputs.cert_sha256 }}"
+
+      - name: Persist incremented version ledger to repository
+        if: ${{ github.event_name == 'push' || inputs.auto_bump_version == true }}
+        run: |
+          git config user.name "nova-release-bot"
+          git config user.email "actions@users.noreply.github.com"
+          if ! git diff --quiet version.properties; then
+            git add version.properties
+            git commit -m "chore(release): bump versionCode to ${{ steps.version_meta.outputs.version_code }} [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}"
           fi
-
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found in $ANDROID_HOME/build-tools"
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
-
-          APK_BYTES=$(stat -c%s "$RELEASE_APK")
-          APK_MB=$(awk "BEGIN {printf \"%.2f MB\", $APK_BYTES/1048576}")
-          APK_SHA256=$(sha256sum "$RELEASE_APK" | awk '{print $1}')
-          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-
-          echo "release_apk=$RELEASE_APK" >> "$GITHUB_OUTPUT"
-          echo "apk_mb=$APK_MB" >> "$GITHUB_OUTPUT"
-          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK artifact
-        if: steps.check_secrets.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-release-apk
@@ -361,28 +348,36 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish Versioned GitHub Release
-        if: steps.check_secrets.outputs.ready == 'true' && (github.event_name == 'push' || inputs.publish_release == true)
+      - name: Upload Signed Release AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-earning-ai-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish Signed GitHub Release (APK + AAB)
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.build-debug-apk.outputs.version_name }}-b${{ needs.build-debug-apk.outputs.version_code }}
-          name: NOVA EARNING AI v${{ needs.build-debug-apk.outputs.version_name }} (Build ${{ needs.build-debug-apk.outputs.version_code }})
-          files: app/build/outputs/apk/release/app-release.apk
+          tag_name: v${{ steps.sig_verify.outputs.version_name }}-b${{ steps.sig_verify.outputs.version_code }}
+          name: NOVA EARNING AI v${{ steps.sig_verify.outputs.version_name }} (Build ${{ steps.sig_verify.outputs.version_code }})
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
           body: |
-            ## NOVA EARNING AI Release
-            - **Version Name:** `${{ needs.build-debug-apk.outputs.version_name }}`
-            - **Version Code:** `${{ needs.build-debug-apk.outputs.version_code }}`
-            - **Build Date:** `${{ steps.release_meta.outputs.build_date }}`
+            ## NOVA EARNING AI — Permanent Signed Release
+            - **Application ID:** `${{ steps.sig_verify.outputs.app_id }}`
+            - **Version Name:** `${{ steps.sig_verify.outputs.version_name }}`
+            - **Version Code:** `${{ steps.sig_verify.outputs.version_code }}`
+            - **Certificate SHA-1:** `${{ steps.sig_verify.outputs.cert_sha1 }}`
+            - **Certificate SHA-256:** `${{ steps.sig_verify.outputs.cert_sha256 }}`
+            - **Previous APK Compatibility:** `${{ steps.sig_verify.outputs.prev_apk_status }}`
             - **Commit:** `${{ github.sha }}`
-            - **APK Size:** `${{ steps.release_meta.outputs.apk_mb }}`
-            - **SHA-256:** `${{ steps.release_meta.outputs.apk_sha256 }}`
           draft: false
           prerelease: false
 
-      - name: Cleanup temporary secrets
+      - name: Cleanup sensitive artifacts
         if: always()
         run: |
-          rm -f "${{ runner.temp }}/release-upload.jks" app/google-services.json
-          if [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          fi
+          rm -f "${{ runner.temp }}/permanent-release.jks" "${{ runner.temp }}/previous-release.apk" "${{ runner.temp }}/releases.json" app/google-services.json

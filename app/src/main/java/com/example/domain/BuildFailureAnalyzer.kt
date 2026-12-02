@@ -99,14 +99,15 @@ object BuildFailureAnalyzer {
         // 4. Keystore / Release signing error
         if (logs.contains("keystore", ignoreCase = true) ||
             logs.contains("apksigner", ignoreCase = true) ||
-            logs.contains("SigningConfig", ignoreCase = true)
+            logs.contains("SigningConfig", ignoreCase = true) ||
+            logs.contains("SHA-256 mismatch", ignoreCase = true)
         ) {
             return FailureDiagnosis(
                 category = "APK Signing Configuration Error",
-                summary = "Release signing keystore or password verification failed.",
+                summary = "Permanent release keystore, password, or SHA-1/SHA-256 certificate verification failed.",
                 suspectedFile = ".github/workflows/build-apk.yml",
-                lineHint = "SIGNING_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD",
-                suggestedFix = "Verify GitHub Actions secrets SIGNING_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD match keyAlias 'upload'.",
+                lineHint = "KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD",
+                suggestedFix = "Verify GitHub Actions secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD match your permanent certificate and EXPECTED_RELEASE_SHA1/SHA256 pins.",
                 errorExcerpt = excerpt,
                 canRetryJob = true,
             )

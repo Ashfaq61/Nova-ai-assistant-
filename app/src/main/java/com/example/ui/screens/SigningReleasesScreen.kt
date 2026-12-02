@@ -119,21 +119,21 @@ fun SigningReleasesScreen(
                     }
 
                     Text(
-                        text = "Release signing uses a single permanent keystore decoded at CI runtime from encrypted GitHub Actions Secrets. Always increment versionCode before publishing updates and verify with apksigner.",
+                        text = "Permanent release signing locks applicationId '${state.signingInfo.applicationId}' and monotonically increments versionCode in version.properties. Decode ONE permanent keystore from GitHub Secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Note: if you previously installed a debug-signed APK, switching to a new permanent release keystore requires a one-time clean uninstall (export backup JSON first).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     CodeBlockBox(
                         text = """
-                            # 1. Generate permanent keystore once (never commit .jks)
+                            # 1. Generate permanent release keystore ONCE (never regenerate)
                             keytool -genkeypair -v -keystore my-upload-key.jks \
                               -alias upload -keyalg RSA -keysize 2048 -validity 10000
 
-                            # 2. Encode for GitHub Secret: SIGNING_KEYSTORE_BASE64
+                            # 2. Encode for GitHub Secret: KEYSTORE_BASE64
                             base64 -w 0 my-upload-key.jks
 
-                            # 3. Verify APK signing certificate
+                            # 3. Verify APK signature & SHA-1/SHA-256 certificate pins
                             apksigner verify --verbose --print-certs app-release.apk
                         """.trimIndent(),
                         onCopied = { onShowMessage("Keytool & apksigner commands copied.") },
@@ -175,7 +175,7 @@ fun SigningReleasesScreen(
                 item {
                     NovaPanelCard {
                         Text(
-                            text = "No versioned GitHub Releases published yet. Add SIGNING_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub repository secrets and trigger a release build.",
+                            text = "No versioned GitHub Releases published yet. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub repository secrets and trigger a release build.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
