@@ -33,8 +33,8 @@ permissions:
   actions: read
 
 jobs:
-  verify-debug-and-tests:
-    name: Unit Tests & Debug Verification
+  unit-tests:
+    name: Unit & Robolectric Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -75,23 +75,6 @@ jobs:
           gradle-version: '9.3.1'
           cache-read-only: false
 
-      - name: Decode pinned debug.keystore (no ephemeral keygen)
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          elif [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
-            echo "::error::No stable debug.keystore or DEBUG_KEYSTORE_BASE64 found. Refusing to generate ephemeral keystore."
-            exit 1
-          fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
-            echo "::error::debug.keystore validation failed."
-            exit 1
-          }
-
       - name: Restore optional Google Services config
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -100,7 +83,7 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
           fi
 
-      - name: Run unit & Robolectric tests
+      - name: Run unit & Robolectric tests (independent of debug.keystore)
         run: |
           chmod +x ./gradlew 2>/dev/null || true
           if [ -x "./gradlew" ]; then
@@ -109,8 +92,99 @@ jobs:
             gradle testDebugUnitTest --no-daemon
           fi
 
-      - name: Build Debug APK
+      - name: Cleanup temporary configs
+        if: always()
+        run: rm -f app/google-services.json
+
+  debug-apk-verification:
+    name: Optional Debug APK Build & Signature Verification
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    if: ${{ success() }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check optional pinned debug keystore (never generate ephemeral key)
+        id: debug_ks
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set +x
+          HAS_DEBUG="false"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            HAS_DEBUG="secret"
+          elif [ -f "debug.keystore.base64" ] && [ -s "debug.keystore.base64" ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+            HAS_DEBUG="repo_base64"
+          elif [ -f "debug.keystore" ] && [ -s "debug.keystore" ]; then
+            HAS_DEBUG="repo_file"
+          fi
+
+          if [ "$HAS_DEBUG" = "false" ] || [ ! -s "debug.keystore" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "status=DEBUG SIGNING NOT CONFIGURED" >> "$GITHUB_OUTPUT"
+            echo "DEBUG SIGNING NOT CONFIGURED — skipping optional debug APK build and signature verification (unit tests already passed; production release job unaffected)."
+            exit 0
+          fi
+
+          if ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            echo "::error::Optional debug keystore was provided ($HAS_DEBUG) but failed alias 'androiddebugkey' / storepass validation."
+            exit 1
+          fi
+
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          echo "status=VERIFIED ($HAS_DEBUG)" >> "$GITHUB_OUTPUT"
+          echo "Verified pinned debug.keystore with alias 'androiddebugkey'."
+
+      - name: Set up JDK 21
+        if: steps.debug_ks.outputs.available == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        if: steps.debug_ks.outputs.available == 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: ''
+
+      - name: Install Android SDK packages
+        if: steps.debug_ks.outputs.available == 'true'
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
+            "build-tools;36.0.0"
+
+      - name: Set up Gradle & caching
+        if: steps.debug_ks.outputs.available == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: false
+
+      - name: Restore optional Google Services config
+        if: steps.debug_ks.outputs.available == 'true'
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
+
+      - name: Build Debug APK
+        if: steps.debug_ks.outputs.available == 'true'
+        run: |
+          chmod +x ./gradlew 2>/dev/null || true
           if [ -x "./gradlew" ]; then
             ./gradlew assembleDebug --no-daemon
           else
@@ -118,11 +192,14 @@ jobs:
           fi
 
       - name: Verify Debug APK signature against pinned debug certificate
+        if: steps.debug_ks.outputs.available == 'true'
+        id: debug_sig
         run: |
           chmod +x scripts/verify-apk-signature.sh
           bash scripts/verify-apk-signature.sh app/build/outputs/apk/debug/app-debug.apk debug
 
       - name: Upload Debug APK artifact
+        if: steps.debug_ks.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-debug-apk
@@ -130,17 +207,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Write Debug Job Summary
+        if: always()
+        run: |
+          echo "### Debug Verification Result" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.debug_ks.outputs.available }}" = "true" ]; then
+            echo "- **Debug Signing:** VERIFIED" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Application ID:** \`${{ steps.debug_sig.outputs.app_id }}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **SHA-1:** \`${{ steps.debug_sig.outputs.cert_sha1 }}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **SHA-256:** \`${{ steps.debug_sig.outputs.cert_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Debug Signing:** DEBUG SIGNING NOT CONFIGURED (optional debug APK build & verification skipped cleanly)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Cleanup temporary files
         if: always()
         run: |
           rm -f app/google-services.json
           if [ -f "debug.keystore.base64" ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
+          else
+            rm -f debug.keystore
           fi
 
   build-signed-release:
     name: Build, Verify & Release Permanently Signed APK + AAB
-    needs: verify-debug-and-tests
+    needs: unit-tests
     runs-on: ubuntu-latest
     if: ${{ success() && github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.build_type == 'release') }}
 
@@ -218,7 +310,8 @@ jobs:
             echo "::error::Keystore authentication or alias validation failed. Check KEYSTORE_PASSWORD and KEY_ALIAS."
             exit 1
           }
-          if [ "$ALIAS_NAME" != "upload" ]; then
+          ALIAS_LOWER="$(printf '%s' "$ALIAS_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [ "$ALIAS_LOWER" != "upload" ]; then
             # Preserve exact same private key & X.509 cert in temporary CI copy so untouched Gradle release signingConfig ('upload') signs seamlessly
             keytool -changealias -keystore "$KS_OUT" -storepass "$KS_PASS" -alias "$ALIAS_NAME" -destalias "upload" -keypass "$KEY_PASSWORD" >/dev/null 2>&1 || {
               echo "::error::Unable to map KEY_ALIAS to Gradle release alias 'upload' in temporary runner copy."
@@ -376,6 +469,17 @@ jobs:
             - **Commit:** `${{ github.sha }}`
           draft: false
           prerelease: false
+
+      - name: Write Release Job Summary
+        if: always()
+        run: |
+          echo "### Permanent Release Verification Result" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Job Status:** ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Application ID:** \`${{ steps.sig_verify.outputs.app_id }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Version:** \`${{ steps.sig_verify.outputs.version_name }}\` (\`${{ steps.sig_verify.outputs.version_code }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-1:** \`${{ steps.sig_verify.outputs.cert_sha1 }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-256:** \`${{ steps.sig_verify.outputs.cert_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Previous APK Compatibility:** \`${{ steps.sig_verify.outputs.prev_apk_status }}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cleanup sensitive artifacts
         if: always()

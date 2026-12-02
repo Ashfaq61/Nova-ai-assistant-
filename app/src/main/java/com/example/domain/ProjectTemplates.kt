@@ -32,8 +32,8 @@ permissions:
   actions: read
 
 jobs:
-  build-debug-apk:
-    name: Build & Verify Debug APK
+  unit-tests:
+    name: Unit & Robolectric Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -60,41 +60,14 @@ jobs:
             echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured."
             exit 1
           fi
-          echo "ANDROID_HOME=${'$'}SDK_ROOT"
-          echo "ANDROID_SDK_ROOT=${'$'}SDK_ROOT"
           yes | sdkmanager --licenses > /dev/null || true
-          SDK_PACKAGES=(
-            "platform-tools"
-            "platforms;android-35"
-            "platforms;android-36"
-            "platforms;android-36.1"
-            "build-tools;36.0.0"
-          )
-          sdkmanager "${'$'}{SDK_PACKAGES[@]}"
-          sdkmanager --list_installed
+          sdkmanager "platform-tools" "platforms;android-35" "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0"
 
       - name: Set up Gradle & caching
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
           cache-read-only: false
-
-      - name: Decode pinned debug.keystore (no ephemeral keygen)
-        env:
-          DEBUG_KEYSTORE_BASE64: ${'$'}{{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "${'$'}DEBUG_KEYSTORE_BASE64" ]; then
-            echo "${'$'}DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          elif [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
-            echo "::error::Missing DEBUG_KEYSTORE_BASE64 or debug.keystore.base64. Never generate ephemeral keys."
-            exit 1
-          fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
-            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and passwords are 'android'."
-            exit 1
-          }
 
       - name: Restore optional Google Services config from secret
         env:
@@ -104,22 +77,73 @@ jobs:
             echo "${'$'}GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
           fi
 
-      - name: Run unit tests & build Debug APK
+      - name: Run unit tests
         run: |
           chmod +x ./gradlew 2>/dev/null || true
           if [ -x "./gradlew" ]; then
-            ./gradlew testDebugUnitTest assembleDebug --no-daemon
+            ./gradlew testDebugUnitTest --no-daemon
           else
-            gradle testDebugUnitTest assembleDebug --no-daemon
+            gradle testDebugUnitTest --no-daemon
           fi
 
-      - name: Verify Debug APK signature
+      - name: Cleanup temporary secrets
+        if: always()
+        run: rm -f app/google-services.json
+
+  debug-apk-verification:
+    name: Optional Debug APK Build & Signature Verification
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    if: ${'$'}{{ success() }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check optional pinned debug.keystore (no ephemeral keygen)
+        id: debug_ks
+        env:
+          DEBUG_KEYSTORE_BASE64: ${'$'}{{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          HAS_DEBUG="false"
+          if [ -n "${'$'}DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "${'$'}DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            HAS_DEBUG="true"
+          elif [ -f "debug.keystore.base64" ] && [ -s "debug.keystore.base64" ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+            HAS_DEBUG="true"
+          elif [ -f "debug.keystore" ] && [ -s "debug.keystore" ]; then
+            HAS_DEBUG="true"
+          fi
+          if [ "${'$'}HAS_DEBUG" != "true" ] || [ ! -s "debug.keystore" ]; then
+            echo "available=false" >> "${'$'}GITHUB_OUTPUT"
+            echo "DEBUG SIGNING NOT CONFIGURED — skipping debug APK signature verification."
+            exit 0
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1 || {
+            echo "::error::debug.keystore validation failed. Ensure alias is 'androiddebugkey' and storepass is 'android'."
+            exit 1
+          }
+          echo "available=true" >> "${'$'}GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        if: steps.debug_ks.outputs.available == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build & verify Debug APK
+        if: steps.debug_ks.outputs.available == 'true'
+        run: |
+          chmod +x ./gradlew 2>/dev/null || true
+          ./gradlew assembleDebug --no-daemon || gradle assembleDebug --no-daemon
           if [ -x "scripts/verify-apk-signature.sh" ]; then
             bash scripts/verify-apk-signature.sh app/build/outputs/apk/debug/app-debug.apk debug
           fi
 
       - name: Upload Debug APK artifact
+        if: steps.debug_ks.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: nova-earning-ai-debug-apk
@@ -127,13 +151,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Cleanup temporary secrets
-        if: always()
-        run: rm -f app/google-services.json
-
   build-signed-release:
     name: Build & Verify Signed Release APK + AAB
-    needs: build-debug-apk
+    needs: unit-tests
     runs-on: ubuntu-latest
     if: ${'$'}{{ success() && (github.event_name == 'push' || inputs.build_type == 'release') }}
     steps:

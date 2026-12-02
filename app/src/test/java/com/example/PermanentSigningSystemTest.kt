@@ -64,9 +64,14 @@ class PermanentSigningSystemTest {
             assertTrue("Workflow must verify AAB signature", yml.contains("verify-aab-signature.sh"))
         }
 
+        assertTrue(buildApkYml.contains("DEBUG SIGNING NOT CONFIGURED"))
+        assertTrue(buildApkYml.contains("needs: unit-tests"))
+        assertFalse("Release job must depend on unit-tests, not debug verification", buildApkYml.contains("needs: debug-apk-verification"))
+
         assertFalse(ProjectTemplates.buildApkWorkflowYaml.contains("keytool -genkeypair"))
         assertTrue(ProjectTemplates.buildApkWorkflowYaml.contains("KEYSTORE_BASE64"))
         assertTrue(ProjectTemplates.buildApkWorkflowYaml.contains("bundleRelease"))
+        assertTrue(ProjectTemplates.buildApkWorkflowYaml.contains("DEBUG SIGNING NOT CONFIGURED"))
     }
 
     @Test
