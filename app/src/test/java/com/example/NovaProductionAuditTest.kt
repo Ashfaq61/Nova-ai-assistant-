@@ -227,7 +227,7 @@ class NovaProductionAuditTest {
         v1Db.close()
 
         val migratedDb = Room.databaseBuilder(context, NovaDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(NovaDatabase.MIGRATION_1_2)
+            .addMigrations(NovaDatabase.MIGRATION_1_2, NovaDatabase.MIGRATION_2_3, NovaDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -284,7 +284,7 @@ class NovaProductionAuditTest {
 
         val backupManager = DatabaseBackupManager(context, db, prefsStore)
         val (json, stats) = backupManager.exportToJson().getOrThrow()
-        assertEquals(2, stats.schemaVersion)
+        assertEquals(3, stats.schemaVersion)
         assertTrue(stats.totalRecords >= 6)
 
         // Wipe database & switch prefs, then restore cleanly

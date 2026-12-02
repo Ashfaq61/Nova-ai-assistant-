@@ -7,10 +7,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.data.local.AppPreferencesStore
 import com.example.worker.NovaAutonomousWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 object BackgroundEngineController {
 
@@ -65,6 +67,13 @@ object BackgroundEngineController {
         val appContext = context.applicationContext
         controllerScope.launch {
             try {
+                val emergencyActive = runCatching {
+                    AppPreferencesStore(appContext).getPreferences().emergencyStopActive
+                }.getOrDefault(false)
+                if (emergencyActive) {
+                    Log.w(TAG, "Skipping ForegroundService start: Emergency STOP active.")
+                    return@launch
+                }
                 val cfg = BackgroundEngineStateStore(appContext).getConfig()
                 if (cfg.globalMode == GlobalEngineMode.RUNNING) {
                     if (hasRequiredForegroundServicePermissions(appContext)) {
@@ -88,6 +97,13 @@ object BackgroundEngineController {
 
     fun startAll(context: Context, wifiOnly: Boolean = false, intervalHours: Int = 24) {
         val appContext = context.applicationContext
+        val emergencyActive = runCatching {
+            runBlocking(Dispatchers.IO) { AppPreferencesStore(appContext).getPreferences().emergencyStopActive }
+        }.getOrDefault(false)
+        if (emergencyActive) {
+            Log.w(TAG, "Refusing startAll: Global Emergency STOP is active.")
+            return
+        }
         val store = BackgroundEngineStateStore(appContext)
         controllerScope.launch {
             try {

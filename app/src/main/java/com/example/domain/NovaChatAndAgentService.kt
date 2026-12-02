@@ -34,6 +34,12 @@ class NovaChatAndAgentService(
     private val repository: ResearchFirestoreRepository = ResearchFirestoreRepository(context, database = database),
     private val preferencesStore: AppPreferencesStore = AppPreferencesStore(context),
     private val aiGateway: NovaAiGateway = NovaAiGateway(context),
+    private val multiRouter: MultiProviderAiRouter = MultiProviderAiRouter(
+        context = context,
+        database = database,
+        preferencesStore = preferencesStore,
+        geminiGateway = aiGateway,
+    ),
     private val orchestrator: AutonomousCycleOrchestrator = AutonomousCycleOrchestrator(
         context = context,
         repository = repository,
@@ -121,17 +127,22 @@ class NovaChatAndAgentService(
             appendLine("Current user message: ${cleanText.ifBlank { "Analyze the attached image carefully." }}")
         }
 
-        val aiResult = if (attachedImage != null) {
+        var usedToolLabel = if (attachedImage != null) "MULTIMODAL_VISION" else "CHAT_WITH_MEMORY"
+        val aiResult: Result<String> = if (attachedImage != null) {
             aiGateway.generateWithImage(
                 bitmap = attachedImage,
                 prompt = "$systemInstruction\n\n$prompt",
                 responseMimeType = null,
             )
         } else {
-            aiGateway.generateText(
+            multiRouter.generateTextWithFallback(
                 prompt = prompt,
                 systemInstruction = systemInstruction,
-            )
+                bypassEmergencyStop = true,
+            ).map { resp ->
+                usedToolLabel = "AI:${resp.providerUsed.id}"
+                resp.text
+            }
         }
 
         return@withContext aiResult.fold(
@@ -142,7 +153,7 @@ class NovaChatAndAgentService(
                     role = "ASSISTANT",
                     content = reply.trim(),
                     language = language.name,
-                    toolUsed = if (attachedImage != null) "MULTIMODAL_VISION" else "CHAT_WITH_MEMORY",
+                    toolUsed = usedToolLabel,
                     requiresApproval = false,
                     approvalStatus = "NONE",
                     proposedActionJson = "",

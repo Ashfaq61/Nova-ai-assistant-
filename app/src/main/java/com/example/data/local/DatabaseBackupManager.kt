@@ -60,7 +60,7 @@ class DatabaseBackupManager(
 
             val root = JSONObject().apply {
                 put("app", "NOVA EARNING AI")
-                put("schemaVersion", 2)
+                put("schemaVersion", 3)
                 put("exportedAtMs", now)
                 put(
                     "preferences",
@@ -70,6 +70,10 @@ class DatabaseBackupManager(
                         put("autoSaveMemories", prefs.autoSaveMemories)
                         put("ttsAutoSpeakReplies", prefs.ttsAutoSpeakReplies)
                         put("updateRepoSlug", prefs.updateRepoSlug)
+                        put("autonomyLevel", prefs.autonomyLevel.name)
+                        put("selectedAiProviderId", prefs.selectedAiProviderId)
+                        put("fallbackProvidersEnabled", prefs.fallbackProvidersEnabled)
+                        put("monthlyAiSpendLimitUsd", prefs.monthlyAiSpendLimitUsd)
                     },
                 )
                 put("platforms", JSONArray().apply { platforms.forEach { put(it.toJson()) } })
@@ -85,16 +89,17 @@ class DatabaseBackupManager(
                 put("agentHandoffs", JSONArray().apply { handoffs.forEach { put(it.toJson()) } })
                 put("installedTools", JSONArray().apply { tools.forEach { put(it.toJson()) } })
             }
+            val v3Count = BusinessV3BackupCodec.appendV3ToRoot(root, database.businessV3Dao())
 
             val total = platforms.size + searchHistory.size + tgSources.size + tgPosts.size +
                 ytFindings.size + workTasks.size + logs.size + chatMessages.size +
-                memories.size + agentTasks.size + handoffs.size + tools.size
+                memories.size + agentTasks.size + handoffs.size + tools.size + v3Count
 
-            val breakdown = "Platforms=${platforms.size}, Memories=${memories.size}, Chats=${chatMessages.size}, Agents=${agentTasks.size}, Tools=${tools.size}, Tasks=${workTasks.size}"
+            val breakdown = "Platforms=${platforms.size}, Memories=${memories.size}, Chats=${chatMessages.size}, Agents=${agentTasks.size}, Tools=${tools.size}, V3=$v3Count"
             val json = root.toString(2)
             saveInternalSnapshot(json)
             json to BackupExportStats(
-                schemaVersion = 2,
+                schemaVersion = 3,
                 exportedAtMs = now,
                 totalRecords = total,
                 breakdown = breakdown,
@@ -133,7 +138,7 @@ class DatabaseBackupManager(
         runCatching {
             val root = JSONObject(jsonString)
             val version = root.optInt("schemaVersion", 0)
-            require(version in 1..2) { "Unsupported backup schemaVersion=$version." }
+            require(version in 1..3) { "Unsupported backup schemaVersion=$version." }
 
             root.optJSONObject("preferences")?.let { p ->
                 preferencesStore.setThemeMode(AppThemeMode.fromRaw(p.optString("themeMode")))
@@ -142,6 +147,18 @@ class DatabaseBackupManager(
                 preferencesStore.setTtsAutoSpeakReplies(p.optBoolean("ttsAutoSpeakReplies", false))
                 val slug = p.optString("updateRepoSlug")
                 if (slug.isNotBlank()) preferencesStore.setUpdateRepoSlug(slug)
+                if (p.has("autonomyLevel")) {
+                    preferencesStore.setAutonomyLevel(AutonomyLevel.fromRaw(p.optString("autonomyLevel")))
+                }
+                if (p.has("selectedAiProviderId")) {
+                    preferencesStore.setSelectedAiProviderId(p.optString("selectedAiProviderId"))
+                }
+                if (p.has("fallbackProvidersEnabled")) {
+                    preferencesStore.setFallbackProvidersEnabled(p.optBoolean("fallbackProvidersEnabled", true))
+                }
+                if (p.has("monthlyAiSpendLimitUsd")) {
+                    preferencesStore.setMonthlyAiSpendLimitUsd(p.optDouble("monthlyAiSpendLimitUsd", 25.0))
+                }
             }
 
             var count = 0
@@ -262,6 +279,9 @@ class DatabaseBackupManager(
                 if (list.isNotEmpty()) database.installedToolDao().upsertAll(list)
                 count += list.size
             }
+            val (v3Tables, v3Records) = BusinessV3BackupCodec.restoreV3FromRoot(root, database.businessV3Dao())
+            tables += v3Tables
+            count += v3Records
 
             BackupRestoreResult(
                 restoredTables = tables,

@@ -105,6 +105,7 @@ import androidx.activity.compose.BackHandler
 import com.example.ui.screens.assistant.AgentsHubScreen
 import com.example.ui.screens.assistant.AiChatAndVoiceScreen
 import com.example.ui.screens.assistant.ToolsCredentialsSettingsScreen
+import com.example.ui.screens.empire.BusinessCommandCenterScreen
 import com.example.ui.screens.gaming.GamingCommandCenterScreen
 import com.example.ui.screens.performSignOut
 import com.example.worker.DailyResearchNotifier
@@ -119,6 +120,7 @@ object NovaRoutes {
     const val ROUTE_TASKS = "tasks"
     const val ROUTE_CICD = "cicd"
     const val ROUTE_ASSISTANT = "assistant"
+    const val ROUTE_EMPIRE = "empire"
 }
 
 private data class NavDestinationItem(
@@ -386,12 +388,22 @@ private fun AuthenticatedNovaShell(
         },
     )
 
+    val empireViewModel: BusinessEmpireViewModel = viewModel(
+        key = "empire_${session.uid}_${useGuestLocalOnly}",
+        factory = viewModelFactory {
+            initializer {
+                BusinessEmpireViewModel(appContext = appContext)
+            }
+        },
+    )
+
     val discoveryState by discoveryViewModel.uiState.collectAsStateWithLifecycle()
     val assistantState by assistantViewModel.uiState.collectAsStateWithLifecycle()
     val credsConfig by discoveryViewModel.credentialsConfigStream.collectAsStateWithLifecycle()
     val bgState by backgroundEngineViewModel.uiState.collectAsStateWithLifecycle()
     val cicdState by cicdViewModel.uiState.collectAsStateWithLifecycle()
     val gamingState by gamingViewModel.uiState.collectAsStateWithLifecycle()
+    val empireState by empireViewModel.uiState.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -422,6 +434,14 @@ private fun AuthenticatedNovaShell(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             assistantViewModel.clearMessages()
+        }
+    }
+
+    LaunchedEffect(empireState.statusMessage, empireState.errorMessage) {
+        val msg = empireState.errorMessage ?: empireState.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            empireViewModel.clearMessages()
         }
     }
 
@@ -506,6 +526,24 @@ private fun AuthenticatedNovaShell(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            StatusPill(
+                                label = if (empireState.preferences.emergencyStopActive) "STOPPED" else stringResource(R.string.nav_empire),
+                                containerColor = if (empireState.preferences.emergencyStopActive) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (empireState.preferences.emergencyStopActive) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.secondary
+                                },
+                                modifier = Modifier
+                                    .clickable {
+                                        navigateTo(NovaRoutes.ROUTE_EMPIRE)
+                                    }
+                                    .testTag("topbar_empire_v3_button"),
+                            )
                             StatusPill(
                                 label = stringResource(R.string.nav_ai_hub),
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -884,6 +922,16 @@ private fun AuthenticatedNovaShell(
                                 )
                             }
                         }
+                    }
+                    composable(NovaRoutes.ROUTE_EMPIRE) {
+                        BackHandler {
+                            navigateTo(NovaRoutes.ROUTE_DISCOVERY)
+                        }
+                        BusinessCommandCenterScreen(
+                            state = empireState,
+                            viewModel = empireViewModel,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }

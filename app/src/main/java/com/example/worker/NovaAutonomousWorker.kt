@@ -40,6 +40,10 @@ class NovaAutonomousWorker(
 
     override suspend fun doWork(): Result {
         val fbStatus = FirebaseBootstrap.tryInitAll(applicationContext, null)
+        val appPrefs = runCatching { com.example.data.local.AppPreferencesStore(applicationContext).getPreferences() }.getOrNull()
+        if (appPrefs?.emergencyStopActive == true) {
+            return Result.success()
+        }
         val store = BackgroundEngineStateStore(applicationContext)
         val cfg = store.getConfig()
         val phase = inputData.getString(KEY_CYCLE_PHASE) ?: "MANUAL_RUN_NOW"
@@ -101,6 +105,14 @@ class NovaAutonomousWorker(
                     val outcome = GameSelfLearningEngine().runControlledOfflineTraining(target, existingMem)
                     gamingRepo.upsertGameMemory(outcome.updatedMemory)
                     gamingRepo.recordGameSession(outcome.trainingSession)
+                }
+                if (appPrefs?.globalAutonomousEnabled != false) {
+                    runCatching {
+                        val db = com.example.data.local.db.NovaDatabase.getInstance(applicationContext)
+                        com.example.domain.GlobalMarketplaceCatalogEngine(applicationContext, db).syncCatalogForOwnerProfile()
+                        com.example.domain.GlobalCurrencyAndPricingEngine(applicationContext, db).refreshLiveExchangeRates()
+                        com.example.domain.GlobalComplianceAndSupportEngine(applicationContext, db).seedAndDiscoverWorldwideMarkets(focus.ifBlank { "ai automation" })
+                    }
                 }
                 val now = System.currentTimeMillis()
                 val intervalMs = cfg.researchIntervalHours.coerceIn(1, 168) * 3_600_000L

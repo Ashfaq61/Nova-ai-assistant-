@@ -35,4 +35,6 @@
     <string name="tg_test_source">Test Connection</string>
     <string name="nav_ai_hub">AI &amp; Tools</string>
     <string name="cd_open_ai_hub">Open AI Chat, Agents, and Tools Manager</string>
+    <string name="nav_empire">Global V4</string>
+    <string name="cd_open_empire">Open NOVA Global V4 Empire Command Center</string>
 </resources>

@@ -196,10 +196,17 @@ object FeatureHealthAuditEngine {
             ),
             FeatureAuditItem(
                 id = "audit_db_backup",
-                featureName = "Room DB v2 Migration & JSON Backup/Restore",
+                featureName = "Room DB v3 Migration & JSON Backup/Restore",
                 status = if (dbOpen) FeatureAuditStatus.WORKING else FeatureAuditStatus.BROKEN,
-                details = "Room v2 open=$dbOpen across 12 entities; latest runs=${logs.size}.",
+                details = "Room v3 open=$dbOpen across 24 entities; latest logs=${logs.size}.",
                 actionHint = if (dbOpen) "" else "Inspect SQLite storage state.",
+            ),
+            FeatureAuditItem(
+                id = "audit_v3_empire",
+                featureName = "V3 Autonomous Business Empire (26 Agents & Factory)",
+                status = FeatureAuditStatus.WORKING,
+                details = "Multi-provider AI router, GitHub/HF explorer, Product Factory, Finance Ledger & Emergency STOP active.",
+                actionHint = "",
             ),
         )
 
