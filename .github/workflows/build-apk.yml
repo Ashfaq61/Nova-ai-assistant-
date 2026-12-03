@@ -243,13 +243,13 @@ jobs:
       - name: Validate permanent release signing secrets (fail fast — never generate keys)
         id: resolve_secrets
         env:
-          HAS_KS: ${{ secrets.KEYSTORE_BASE64 != '' || secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+          HAS_KS: ${{ secrets.KEYSTORE_BASE64 != '' || secrets.KEYSTORE_BASEENCODED != '' || secrets.SIGNING_KEYSTORE_BASE64 != '' }}
           HAS_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD != '' || secrets.STORE_PASSWORD != '' }}
           HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
         run: |
           if [ "$HAS_KS" != "true" ]; then
-            echo "::error::Missing permanent GitHub Secret KEYSTORE_BASE64. Never generate ephemeral keys."
+            echo "::error::Missing permanent GitHub Secret KEYSTORE_BASE64 (or KEYSTORE_BASEENCODED). Never generate ephemeral keys."
             exit 1
           fi
           if [ "$HAS_KS_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
